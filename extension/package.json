@@ -5,7 +5,7 @@
   "type": "module",
   "description": "Use named Chrome tab groups with people and MCP agents through Ago browser.",
   "scripts": {
-    "test": "node --test tests/*.test.mjs*.test.mjs",
+    "test": "node --test tests/actions.test.mjs tests/model.test.mjs tests/page-functions.test.mjs",
     "check": "node scripts/lint.mjs"
   }
 }
