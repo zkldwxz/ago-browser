@@ -16,10 +16,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - uses: browser-actions/setup-chrome@v2
-        id: chrome
-        with:
-          chrome-version: stable
       - run: python3 -m pip install ruff
       - run: ruff check bridge.py test_bridge.py
       - run: python3 -m unittest -v
@@ -27,5 +23,3 @@ jobs:
       - run: npm --prefix extension test
       - run: node --test inspect.test.mjs
       - run: node smoke.mjs && node smoke.mjs --fixture-access
-        env:
-          CHROME_EXECUTABLE: ${{ steps.chrome.outputs.chrome-path }}
