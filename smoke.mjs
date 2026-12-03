@@ -19,8 +19,14 @@ const fixture = createServer((_request, response) => {
   served++;
   response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control':'no-store', 'Connection':'close' });
   response.end(`<!doctype html><title>本机测试页</title><p>Hello Chrome</p>
-    <div style="height:140vh"></div><button id="run" style="width:80px" onclick="this.textContent='Done'">Run</button><output id="events"></output>
+    <div style="height:140vh"></div><button id="run" style="width:80px">Run</button><output id="events"></output>
     <script>
+      const button = document.querySelector('#run');
+      button.onclick = () => {
+        const box = button.getBoundingClientRect();
+        button.dataset.clickGeometry = JSON.stringify([Math.round(box.left + box.width / 2), Math.round(box.top + box.height / 2), innerHeight]);
+        button.textContent = 'Done';
+      };
       new MutationObserver(records => {
         for (const record of records) for (const [kind, nodes] of [['shown',record.addedNodes],['hidden',record.removedNodes]]) {
           for (const node of nodes) if (node.nodeType===1 && node.hasAttribute('data-ago-cursor')) {
@@ -171,7 +177,7 @@ try {
       const clicked = await call('click', {...args, tabId, selector:'#run'});
       assert.equal(clicked.isError, false, JSON.stringify(clicked));
       const clickResult = JSON.parse(clicked.content[0].text);
-      const pageInfo = await popup(`chrome.scripting.executeScript({target:{tabId:${tabId}},func:()=>{const box=document.querySelector('#run').getBoundingClientRect();return [Math.round(box.left+box.width/2),Math.round(box.top+box.height/2),innerHeight]}}).then(([entry])=>entry.result)`);
+      const pageInfo = await popup(`chrome.scripting.executeScript({target:{tabId:${tabId}},func:()=>JSON.parse(document.querySelector('#run').dataset.clickGeometry)}).then(([entry])=>entry.result)`);
       assert.deepEqual([clickResult.x, clickResult.y], pageInfo.slice(0,2));
       assert.ok(clickResult.y >= 0 && clickResult.y < pageInfo[2]);
       const read = await call('read', {...args, tabId});
