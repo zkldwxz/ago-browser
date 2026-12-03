@@ -1,0 +1,191 @@
+// Exercise the MCP server, native host and unpacked extension in a temporary Chrome profile.
+import assert from 'node:assert/strict';
+import { spawn, execFileSync, execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { promisify } from 'node:util';
+
+const profile = await mkdtemp(join(tmpdir(), 'ago-browser-test-'));
+const env = { ...process.env, HOME: profile };
+const root = fileURLToPath(new URL('.', import.meta.url));
+const fixture = createServer((_request, response) => {
+  response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  response.end(`<!doctype html><title>本机测试页</title><p>Hello Chrome</p>
+    <div style="height:140vh"></div><button id="run" style="width:80px" onclick="this.textContent='Done'">Run</button><output id="events"></output>
+    <script>
+      new MutationObserver(records => {
+        for (const record of records) for (const [kind, nodes] of [['shown',record.addedNodes],['hidden',record.removedNodes]]) {
+          for (const node of nodes) if (node.nodeType===1 && node.hasAttribute('data-ago-cursor')) {
+            document.querySelector('#events').append(kind+' '+node.getAttribute('data-ago-cursor')+' ');
+          }
+        }
+      }).observe(document.documentElement,{childList:true,subtree:true});
+    </script>`);
+});
+await new Promise(resolve => fixture.listen(0, '127.0.0.1', resolve));
+const url = `http://127.0.0.1:${fixture.address().port}/`;
+const chrome = spawn(process.env.CHROME_EXECUTABLE ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
+  '--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
+  '--no-first-run', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank',
+], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+const exited = new Promise(resolve => chrome.once('exit', resolve));
+const replies = new Map();
+let seq = 0;
+let buffered = '';
+chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
+  buffered += chunk;
+  let end;
+  while ((end = buffered.indexOf('\0')) >= 0) {
+    const reply = JSON.parse(buffered.slice(0, end));
+    buffered = buffered.slice(end + 1);
+    replies.get(reply.id)?.(reply);
+  }
+});
+function cdp(method, params, sessionId) {
+  const id = ++seq;
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(Error(`Chrome timed out on ${method}`)), 10000);
+    replies.set(id, reply => {
+      clearTimeout(timer);
+      replies.delete(id);
+      if (reply.error) reject(Error(reply.error.message));
+      else resolve(reply.result);
+    });
+    chrome.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + '\0');
+  });
+}
+function requestFor(name, args) {
+  const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: `browser_${name}`, arguments: args } };
+  return JSON.stringify(request) + '\n';
+}
+function call(name, args = {}) {
+  const output = execFileSync('python3', [join(root, 'bridge.py'), 'mcp'], {
+    env, input: requestFor(name, args), encoding: 'utf8', timeout: 35000,
+  });
+  return JSON.parse(output).result;
+}
+function concurrentCall(name, args) {
+  const pending = promisify(execFile)('python3', [join(root, 'bridge.py'), 'mcp'], { env, timeout: 35000 });
+  pending.child.stdin.end(requestFor(name, args));
+  return pending.then(({stdout}) => JSON.parse(stdout).result);
+}
+try {
+  // Headless Chrome has no toolbar gesture for activeTab. Grant only the local
+  // fixture origin in a disposable copy to exercise the actual MCP click path.
+  const fixtureAccess = process.argv.includes('--fixture-access');
+  const extension = fixtureAccess ? join(profile, 'extension') : join(root, 'extension');
+  const install = [join(root, 'bridge.py'), 'install'];
+  if (fixtureAccess) {
+    await cp(join(root, 'extension'), extension, {recursive: true});
+    const path = join(extension, 'manifest.json');
+    const manifest = JSON.parse(await readFile(path, 'utf8'));
+    manifest.host_permissions = ['http://127.0.0.1/*'];
+    await writeFile(path, JSON.stringify(manifest));
+    const identity = manifest.key ? Buffer.from(manifest.key, 'base64') : await realpath(extension);
+    install.push(createHash('sha256').update(identity).digest('hex').slice(0,32).replace(/./g, c => String.fromCharCode(97 + parseInt(c,16))));
+  }
+  execFileSync('python3', install, { env });
+  const filename = 'dev.ago.browser.json';
+  const installed = join(profile, 'Library/Application Support/Google/Chrome/NativeMessagingHosts', filename);
+  const manifest = JSON.parse(await readFile(installed, 'utf8'));
+  const wrapper = join(profile, 'test-host');
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+  await writeFile(wrapper, `#!/bin/sh\nexport HOME=${quote(profile)}\nexec ${quote(manifest.path)}\n`);
+  await chmod(wrapper, 0o700);
+  await mkdir(join(profile, 'NativeMessagingHosts'), { recursive: true });
+  await writeFile(join(profile, 'NativeMessagingHosts', filename), JSON.stringify({ ...manifest, path: wrapper }));
+  const { id } = await cdp('Extensions.loadUnpacked', { path: extension });
+  assert.deepEqual(manifest.allowed_origins, [`chrome-extension://${id}/`]);
+  const popupUrl = `chrome-extension://${id}/popup.html`;
+  const { targetId } = await cdp('Target.createTarget', { url: popupUrl });
+  const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true });
+  const popup = async expression => {
+    const { result, exceptionDetails } = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId);
+    assert.ok(!exceptionDetails, JSON.stringify(exceptionDetails));
+    return result.value;
+  };
+  let status;
+  for (let attempt = 0; attempt < 50; attempt++) {
+    status = call('list');
+    if (!status.isError) break;
+    await delay(200);
+  }
+  assert.equal(status.isError, false, JSON.stringify(status));
+  const name = '模型 A';
+  for (const action of ['create', 'reuse', 'open']) {
+    const result = call(action, { name, ...(action === 'reuse' ? {} : { url }) });
+    assert.equal(result.isError, false, JSON.stringify(result));
+  }
+  assert.equal(call('create', { name }).isError, true);
+  assert.equal(call('reuse', { name: 'missing' }).isError, true);
+  const unshared = call('take', { name: '意外接管' });
+  assert.equal(unshared.isError, true, JSON.stringify(unshared));
+  assert.match(call('list').content[0].text, /模型 A/);
+  assert.doesNotMatch(call('list').content[0].text, /意外接管/);
+  const foreground = () => popup('chrome.tabs.query({active:true,lastFocusedWindow:true}).then(([tab])=>tab.id)');
+  const before = await foreground();
+  const created = await Promise.all([concurrentCall('create', { url, active:false }), concurrentCall('create', { name: '模型 B', url, active:false })]);
+  for (const result of created) assert.equal(result.isError, false, JSON.stringify(result));
+  assert.equal(await foreground(), before);
+  const groups = await popup('chrome.tabGroups.query({}).then(groups => groups.map(group => group.title))');
+  assert.equal(await popup('chrome.runtime.getManifest().name'), 'Ago browser');
+  assert.deepEqual(groups.sort(), [name, '模型 B', 'ago lite'].map(label => `Ago · ${label}`).sort());
+  const handoff = await popup(`chrome.tabs.create({url: ${JSON.stringify(url)}})`);
+  for (let n = 0; n < 50; n++) {
+    if (await popup(`chrome.tabs.get(${handoff.id}).then(t => t.status==='complete' && t.url.startsWith('http:'))`)) break;
+    await delay(100);
+  }
+  const command = (cmd, args) => popup(`chrome.runtime.sendMessage(${JSON.stringify({command: cmd, ...args})})`);
+  assert.equal((await command('popupShareCurrent', {tabId: handoff.id, name})).ok, true);
+  const taken = call('take', {tabId: handoff.id, name});
+  assert.equal(taken.isError, false, JSON.stringify(taken));
+  if (fixtureAccess) {
+    for (const [index, args] of [{}, { name: '模型 B' }].entries()) {
+      const tabId = JSON.parse(created[index].content[0].text).tabs[0].tabId;
+      assert.equal(call('click', {name, tabId, selector:'#run'}).isError, true);
+      assert.equal(call('click', {...args, tabId, selector:'#run'}).isError, true);
+      assert.equal((await command('popupGrantAccess', {tabId})).ok, true);
+      for (const [tool, extra] of [['element',{selector:'#run'}],['resources',{}],['performance',{}]]) {
+        const result = call(tool, {...args, tabId, ...extra});
+        assert.equal(result.isError, false, JSON.stringify(result));
+      }
+      const clicked = call('click', {...args, tabId, selector:'#run'});
+      assert.equal(clicked.isError, false, JSON.stringify(clicked));
+      const clickResult = JSON.parse(clicked.content[0].text);
+      const pageInfo = await popup(`chrome.scripting.executeScript({target:{tabId:${tabId}},func:()=>{const box=document.querySelector('#run').getBoundingClientRect();return [Math.round(box.left+box.width/2),Math.round(box.top+box.height/2),innerHeight]}}).then(([entry])=>entry.result)`);
+      assert.deepEqual([clickResult.x, clickResult.y], pageInfo.slice(0,2));
+      assert.ok(clickResult.y >= 0 && clickResult.y < pageInfo[2]);
+      const read = call('read', {...args, tabId});
+      assert.match(read.content[0].text, /Done/);
+      const label = args.name || 'ago lite';
+      assert.ok(read.content[0].text.includes(`shown ${label}`), read.content[0].text);
+      let disappeared = false;
+      for (let n = 0; n < 30 && !disappeared; n++) {
+        await delay(100);
+        disappeared = call('read', {...args, tabId}).content[0].text.includes(`hidden ${label}`);
+      }
+      assert.ok(disappeared, `Cursor stayed visible: ${label}`);
+    }
+  }
+  assert.equal(call('release', {name: '模型 B'}).isError, false);
+  assert.equal(call('reuse', {name: '模型 B'}).isError, true);
+  assert.ok(await popup("chrome.tabGroups.query({title:'Ago · 模型 B'}).then(groups=>groups.length===1)"));
+  await cdp('Target.closeTarget', { targetId });
+  console.log('Chrome + native host + MCP smoke passed');
+} finally {
+  chrome.kill();
+  fixture.close();
+  await exited;
+  await rm(profile, { recursive: true, force: true, maxRetries: 3 });
+  const suffix = createHash('sha256').update(join(profile, 'Library/Application Support/Ago browser')).digest('hex').slice(0, 16);
+  const socketDir = join('/tmp', 'ago-browser-' + suffix);
+  for (const file of ['host.lock', 'chrome.sock']) {
+    await unlink(join(socketDir, file)).catch(error => { if (error.code !== 'ENOENT') throw error; });
+  }
+  await rmdir(socketDir).catch(error => { if (error.code !== 'ENOENT') throw error; });
+}

@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ago browser</title>
+<style>
+  :root { color-scheme: light dark; }
+  body {
+    font: 13px/1.45 system-ui, sans-serif;
+    margin: 0;
+    padding: 12px;
+    width: 300px;
+  }
+  h1 { font-size: 14px; margin: 0 0 8px; }
+  section { margin-bottom: 12px; }
+  label { display: block; margin: 6px 0 2px; color: GrayText; }
+  input, select {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 4px 6px;
+    font: inherit;
+  }
+  button {
+    margin: 4px 4px 0 0;
+    padding: 5px 10px;
+    font: inherit;
+    cursor: pointer;
+  }
+  button.primary { font-weight: 600; }
+  #status {
+    margin-top: 8px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    display: none;
+    font-size: 12px;
+  }
+  #status.ok { display: block; background: rgba(22,163,74,.15); color: rgb(22,101,52); }
+  #status.err { display: block; background: rgba(220,38,38,.12); color: rgb(153,27,27); }
+  @media (prefers-color-scheme: dark) {
+    #status.ok { color: rgb(134,239,172); }
+    #status.err { color: rgb(252,165,165); }
+  }
+  .hint { color: GrayText; font-size: 11px; margin-top: 2px; }
+  ul#groups { margin: 4px 0 0; padding-left: 18px; }
+  ul#groups li { margin: 2px 0; }
+  .row { display: flex; gap: 6px; }
+  .row > * { flex: 1; }
+</style>
+</head>
+<body>
+  <h1>Ago browser</h1>
+
+  <section>
+    <label for="name">Group name</label>
+    <input id="name" type="text" placeholder="ago lite" maxlength="64">
+    <div class="hint">Blank uses the default group “ago lite”.</div>
+  </section>
+
+  <section>
+    <div class="hint" id="currentTabInfo">…</div>
+    <button id="share" class="primary" type="button">Share current tab</button>
+    <button id="grant" type="button">Allow page access</button>
+    <div class="hint">
+      “Share” lets one take command claim this tab (2&nbsp;min, single-use).
+      “Allow page access” permits read/click/fill on this page (10&nbsp;min, managed groups only).
+    </div>
+  </section>
+
+  <section>
+    <button id="release" type="button">Release group</button>
+    <div class="hint">Stops managing the named group. Nothing is closed or ungrouped.</div>
+  </section>
+
+  <section>
+    <label>Managed groups</label>
+    <ul id="groups"><li class="hint">loading…</li></ul>
+  </section>
+
+  <div id="status" role="status"></div>
+  <script src="popup.js" type="module"></script>
+</body>
+</html>

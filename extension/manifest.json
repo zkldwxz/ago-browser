@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Ago browser",
+  "version": "1.0.0",
+  "description": "Exposes user-managed named tab groups to a local native host. No remote scripting, no credential capture.",
+  "minimum_chrome_version": "116",
+  "permissions": [
+    "tabs",
+    "tabGroups",
+    "storage",
+    "scripting",
+    "activeTab",
+    "alarms",
+    "nativeMessaging"
+  ],
+  "background": {
+    "service_worker": "sw.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Ago browser"
+  },
+  "incognito": "not_allowed"
+}
