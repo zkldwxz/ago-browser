@@ -14,8 +14,10 @@ import { promisify } from 'node:util';
 const profile = await mkdtemp(join('/tmp', 'ago-browser-test-'));
 const env = { ...process.env, HOME: profile };
 const root = fileURLToPath(new URL('.', import.meta.url));
+let served = 0;
 const fixture = createServer((_request, response) => {
-  response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  served++;
+  response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control':'no-store', 'Connection':'close' });
   response.end(`<!doctype html><title>本机测试页</title><p>Hello Chrome</p>
     <div style="height:140vh"></div><button id="run" style="width:80px" onclick="this.textContent='Done'">Run</button><output id="events"></output>
     <script>
@@ -32,7 +34,7 @@ await new Promise(resolve => fixture.listen(0, '127.0.0.1', resolve));
 const url = `http://127.0.0.1:${fixture.address().port}/`;
 const chrome = spawn(process.env.CHROME_EXECUTABLE ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
   '--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
-  '--no-first-run', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank',
+  '--use-mock-keychain', '--no-proxy-server', '--no-first-run', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank',
 ], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], env });
 let diagnostics = '';
 chrome.stderr.setEncoding('utf8').on('data', text => { diagnostics = (diagnostics + text).slice(-5000); });
@@ -67,12 +69,6 @@ function requestFor(name, args) {
   return JSON.stringify(request) + '\n';
 }
 function call(name, args = {}) {
-  const output = execFileSync('python3', [join(root, 'bridge.py'), 'mcp'], {
-    env, input: requestFor(name, args), encoding: 'utf8', timeout: 35000,
-  });
-  return JSON.parse(output).result;
-}
-function concurrentCall(name, args) {
   const pending = promisify(execFile)('python3', [join(root, 'bridge.py'), 'mcp'], { env, timeout: 35000 });
   pending.child.stdin.end(requestFor(name, args));
   return pending.then(({stdout}) => JSON.parse(stdout).result);
@@ -120,69 +116,78 @@ try {
   };
   let status;
   for (let attempt = 0; attempt < 50; attempt++) {
-    status = call('list');
+    status = await call('list');
     if (!status.isError) break;
     await delay(200);
   }
   assert.equal(status.isError, false, JSON.stringify(status) + '\n' + diagnostics);
   const name = '模型 A';
   for (const action of ['create', 'reuse', 'open']) {
-    const result = call(action, { name, ...(action === 'reuse' ? {} : { url }) });
+    const result = await call(action, { name, ...(action === 'reuse' ? {} : { url }) });
     assert.equal(result.isError, false, JSON.stringify(result));
   }
-  assert.equal(call('create', { name }).isError, true);
-  assert.equal(call('reuse', { name: 'missing' }).isError, true);
-  const unshared = call('take', { name: '意外接管' });
+  assert.equal((await call('create', { name })).isError, true);
+  assert.equal((await call('reuse', { name: 'missing' })).isError, true);
+  const unshared = await call('take', { name: '意外接管' });
   assert.equal(unshared.isError, true, JSON.stringify(unshared));
-  assert.match(call('list').content[0].text, /模型 A/);
-  assert.doesNotMatch(call('list').content[0].text, /意外接管/);
+  assert.match((await call('list')).content[0].text, /模型 A/);
+  assert.doesNotMatch((await call('list')).content[0].text, /意外接管/);
   const foreground = () => popup('chrome.tabs.query({active:true,lastFocusedWindow:true}).then(([tab])=>tab.id)');
   const before = await foreground();
-  const created = await Promise.all([concurrentCall('create', { url, active:false }), concurrentCall('create', { name: '模型 B', url, active:false })]);
+  const created = await Promise.all([call('create', { url, active:false }), call('create', { name: '模型 B', url, active:false })]);
   for (const result of created) assert.equal(result.isError, false, JSON.stringify(result));
   assert.equal(await foreground(), before);
   const groups = await popup('chrome.tabGroups.query({}).then(groups => groups.map(group => group.title))');
   assert.equal(await popup('chrome.runtime.getManifest().name'), 'Ago browser');
   assert.deepEqual(groups.sort(), [name, '模型 B', 'ago lite'].map(label => `Ago · ${label}`).sort());
-  const handoff = await popup(`chrome.tabs.create({url: ${JSON.stringify(url)}})`);
-  for (let n = 0; n < 50; n++) {
-    if (await popup(`chrome.tabs.get(${handoff.id}).then(t => t.status==='complete' && t.url.startsWith('http:'))`)) break;
+  const windowId = JSON.parse(created[0].content[0].text).windowId;
+  const handoffUrl = url + '?handoff';
+  await cdp('Target.createTarget', {url:handoffUrl});
+  let tab;
+  const deadline = Date.now() + 20000;
+  do {
+    tab = await popup(`chrome.tabs.query({windowId:${windowId}}).then(tabs => tabs.find(tab => tab.url === ${JSON.stringify(handoffUrl)} || tab.pendingUrl === ${JSON.stringify(handoffUrl)}))`);
+    if (tab?.status === 'complete' && tab.url === handoffUrl) break;
     await delay(100);
-  }
+  } while (Date.now() < deadline);
+  assert.ok(tab?.status === 'complete' && tab.url === handoffUrl, `Fixture did not load (served ${served} requests): ${JSON.stringify(tab)}\n${diagnostics}`);
+  const handoff = tab;
+  if (tab.groupId !== -1) await popup(`chrome.tabs.ungroup(${handoff.id})`);
   const command = (cmd, args) => popup(`chrome.runtime.sendMessage(${JSON.stringify({command: cmd, ...args})})`);
-  assert.equal((await command('popupShareCurrent', {tabId: handoff.id, name})).ok, true);
-  const taken = call('take', {tabId: handoff.id, name});
+  const shared = await command('popupShareCurrent', {tabId: handoff.id, name});
+  assert.equal(shared.ok, true, JSON.stringify(shared));
+  const taken = await call('take', {tabId: handoff.id, name});
   assert.equal(taken.isError, false, JSON.stringify(taken));
   if (fixtureAccess) {
     for (const [index, args] of [{}, { name: '模型 B' }].entries()) {
       const tabId = JSON.parse(created[index].content[0].text).tabs[0].tabId;
-      assert.equal(call('click', {name, tabId, selector:'#run'}).isError, true);
-      assert.equal(call('click', {...args, tabId, selector:'#run'}).isError, true);
+      assert.equal((await call('click', {name, tabId, selector:'#run'})).isError, true);
+      assert.equal((await call('click', {...args, tabId, selector:'#run'})).isError, true);
       assert.equal((await command('popupGrantAccess', {tabId})).ok, true);
       for (const [tool, extra] of [['element',{selector:'#run'}],['resources',{}],['performance',{}]]) {
-        const result = call(tool, {...args, tabId, ...extra});
+        const result = await call(tool, {...args, tabId, ...extra});
         assert.equal(result.isError, false, JSON.stringify(result));
       }
-      const clicked = call('click', {...args, tabId, selector:'#run'});
+      const clicked = await call('click', {...args, tabId, selector:'#run'});
       assert.equal(clicked.isError, false, JSON.stringify(clicked));
       const clickResult = JSON.parse(clicked.content[0].text);
       const pageInfo = await popup(`chrome.scripting.executeScript({target:{tabId:${tabId}},func:()=>{const box=document.querySelector('#run').getBoundingClientRect();return [Math.round(box.left+box.width/2),Math.round(box.top+box.height/2),innerHeight]}}).then(([entry])=>entry.result)`);
       assert.deepEqual([clickResult.x, clickResult.y], pageInfo.slice(0,2));
       assert.ok(clickResult.y >= 0 && clickResult.y < pageInfo[2]);
-      const read = call('read', {...args, tabId});
+      const read = await call('read', {...args, tabId});
       assert.match(read.content[0].text, /Done/);
       const label = args.name || 'ago lite';
       assert.ok(read.content[0].text.includes(`shown ${label}`), read.content[0].text);
       let disappeared = false;
       for (let n = 0; n < 30 && !disappeared; n++) {
         await delay(100);
-        disappeared = call('read', {...args, tabId}).content[0].text.includes(`hidden ${label}`);
+        disappeared = (await call('read', {...args, tabId})).content[0].text.includes(`hidden ${label}`);
       }
       assert.ok(disappeared, `Cursor stayed visible: ${label}`);
     }
   }
-  assert.equal(call('release', {name: '模型 B'}).isError, false);
-  assert.equal(call('reuse', {name: '模型 B'}).isError, true);
+  assert.equal((await call('release', {name: '模型 B'})).isError, false);
+  assert.equal((await call('reuse', {name: '模型 B'})).isError, true);
   assert.ok(await popup("chrome.tabGroups.query({title:'Ago · 模型 B'}).then(groups=>groups.length===1)"));
   await cdp('Target.closeTarget', { targetId });
   console.log('Chrome + native host + MCP smoke passed');
