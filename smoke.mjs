@@ -4,13 +4,14 @@ import { spawn, execFileSync, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 
-const profile = await mkdtemp(join(tmpdir(), 'ago-browser-test-'));
+// Native messaging runs the host through a shebang on macOS. Keep its path
+// short even on runners whose TMPDIR is nested under a long job directory.
+const profile = await mkdtemp(join('/tmp', 'ago-browser-test-'));
 const env = { ...process.env, HOME: profile };
 const root = fileURLToPath(new URL('.', import.meta.url));
 const fixture = createServer((_request, response) => {
@@ -32,7 +33,9 @@ const url = `http://127.0.0.1:${fixture.address().port}/`;
 const chrome = spawn(process.env.CHROME_EXECUTABLE ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
   '--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
   '--no-first-run', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank',
-], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], env });
+let diagnostics = '';
+chrome.stderr.setEncoding('utf8').on('data', text => { diagnostics = (diagnostics + text).slice(-5000); });
 const exited = new Promise(resolve => chrome.once('exit', resolve));
 const replies = new Map();
 let seq = 0;
@@ -98,7 +101,13 @@ try {
   await writeFile(wrapper, `#!/bin/sh\nexport HOME=${quote(profile)}\nexec ${quote(manifest.path)}\n`);
   await chmod(wrapper, 0o700);
   await mkdir(join(profile, 'NativeMessagingHosts'), { recursive: true });
-  await writeFile(join(profile, 'NativeMessagingHosts', filename), JSON.stringify({ ...manifest, path: wrapper }));
+  const registration = JSON.stringify({ ...manifest, path: wrapper });
+  await writeFile(join(profile, 'NativeMessagingHosts', filename), registration);
+  for (const brand of ['Google/Chrome for Testing', 'Chromium']) {
+    const hostFile = join(profile, 'Library/Application Support', brand, 'NativeMessagingHosts', filename);
+    await mkdir(dirname(hostFile), {recursive:true});
+    await writeFile(hostFile, registration);
+  }
   const { id } = await cdp('Extensions.loadUnpacked', { path: extension });
   assert.deepEqual(manifest.allowed_origins, [`chrome-extension://${id}/`]);
   const popupUrl = `chrome-extension://${id}/popup.html`;
@@ -115,7 +124,7 @@ try {
     if (!status.isError) break;
     await delay(200);
   }
-  assert.equal(status.isError, false, JSON.stringify(status));
+  assert.equal(status.isError, false, JSON.stringify(status) + '\n' + diagnostics);
   const name = '模型 A';
   for (const action of ['create', 'reuse', 'open']) {
     const result = call(action, { name, ...(action === 'reuse' ? {} : { url }) });
