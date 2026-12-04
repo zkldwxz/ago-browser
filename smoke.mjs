@@ -41,13 +41,19 @@ const fixture = createServer((_request, response) => {
 await new Promise(resolve => fixture.listen(0, '127.0.0.1', resolve));
 const url = `http://127.0.0.1:${fixture.address().port}/`;
 const chrome = spawn(process.env.CHROME_EXECUTABLE ?? (mac ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/opt/google/chrome/chrome'), [
-  '--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
+  ...(process.env.AGO_TEST_DISPLAY ? [] : ['--headless=new']), `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
   '--use-mock-keychain', '--no-proxy-server', '--no-first-run', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank',
 ], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], env });
 let diagnostics = '';
 chrome.stderr.setEncoding('utf8').on('data', text => { diagnostics = (diagnostics + text).slice(-5000); });
 const exited = new Promise(resolve => chrome.once('exit', resolve));
 const replies = new Map();
+for (const pipe of [chrome.stdio[3], chrome.stdio[4]]) {
+  pipe.on('error', error => {
+    const message = `${error.message}\n${diagnostics}`;
+    for (const settle of [...replies.values()]) settle({error:{message}});
+  });
+}
 let seq = 0;
 let buffered = '';
 chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
@@ -244,7 +250,10 @@ try {
   assert.equal((await call('reuse', {name: '模型 B'})).isError, true);
   assert.ok(await popup("chrome.tabGroups.query({title:'模型 B'}).then(groups=>groups.length===1)"));
   await cdp('Target.closeTarget', { targetId });
-  console.log('Chrome + native host + MCP smoke passed');
+  console.log('Chromium-family browser + native host + MCP smoke passed');
+} catch (error) {
+  console.error(diagnostics);
+  throw error;
 } finally {
   for (const client of rustClients) client.close();
   chrome.kill();
