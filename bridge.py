@@ -206,7 +206,7 @@ def rpc(message):
         return {
             "protocolVersion": version if version in supported else supported[1],
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "ago-browser", "version": "1.0"},
+            "serverInfo": {"name": "ago-browser", "version": "1.0.1"},
         }
     if method == "ping":
         return {}
