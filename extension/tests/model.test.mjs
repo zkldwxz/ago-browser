@@ -31,8 +31,9 @@ test('normalizeName rejects non-strings and overlong names', () => {
   assert.throws(() => normalizeName('x'.repeat(65)), /too long/);
 });
 
-test('groupTitle uses the Ago prefix', () => {
-  assert.equal(groupTitle('ago lite'), 'Ago · ago lite');
+test('groupTitle displays Ago Lite or the chosen name', () => {
+  assert.equal(groupTitle('ago lite'), 'Ago Lite');
+  assert.equal(groupTitle('调研'), '调研');
 });
 
 test('validatePageUrl only accepts http(s) without credentials', () => {

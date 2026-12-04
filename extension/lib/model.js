@@ -3,7 +3,6 @@
 
 export const HOST_NAME = 'dev.ago.browser';
 
-export const TITLE_PREFIX = 'Ago · ';
 export const MAX_NAME_LEN = 64;
 export const MAX_ERROR_LEN = 300;
 export const MAX_TEXT_CHARS = 50000;
@@ -56,7 +55,7 @@ export function nameKey(name) {
 }
 
 export function groupTitle(name) {
-  return TITLE_PREFIX + name;
+  return nameKey(name) === DEFAULT_NAME ? 'Ago Lite' : name;
 }
 
 // Deterministic color per name so groups are visually distinguishable.
@@ -187,6 +186,7 @@ export function sanitizeState(raw) {
       if (typeof entry.name !== 'string' || typeof entry.groupId !== 'number') continue;
       state.groups[key] = {
         name: entry.name,
+        titleMigrated: entry.titleMigrated === true,
         groupId: entry.groupId,
         windowId: typeof entry.windowId === 'number' ? entry.windowId : null,
         createdAt: typeof entry.createdAt === 'number' ? entry.createdAt : Date.now()

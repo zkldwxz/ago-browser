@@ -145,7 +145,7 @@ try {
   assert.equal(await foreground(), before);
   const groups = await popup('chrome.tabGroups.query({}).then(groups => groups.map(group => group.title))');
   assert.equal(await popup('chrome.runtime.getManifest().name'), 'Ago browser');
-  assert.deepEqual(groups.sort(), [name, '模型 B', 'ago lite'].map(label => `Ago · ${label}`).sort());
+  assert.deepEqual(groups.sort(), [name, '模型 B', 'Ago Lite'].sort());
   const windowId = JSON.parse(created[0].content[0].text).windowId;
   const handoffUrl = url + '?handoff';
   await cdp('Target.createTarget', {url:handoffUrl});
@@ -194,7 +194,7 @@ try {
   }
   assert.equal((await call('release', {name: '模型 B'})).isError, false);
   assert.equal((await call('reuse', {name: '模型 B'})).isError, true);
-  assert.ok(await popup("chrome.tabGroups.query({title:'Ago · 模型 B'}).then(groups=>groups.length===1)"));
+  assert.ok(await popup("chrome.tabGroups.query({title:'模型 B'}).then(groups=>groups.length===1)"));
   await cdp('Target.closeTarget', { targetId });
   console.log('Chrome + native host + MCP smoke passed');
 } finally {

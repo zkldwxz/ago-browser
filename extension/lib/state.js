@@ -92,13 +92,17 @@ async function assertNormalWindow(chromeApi, windowId) {
 export async function validateManagedGroup(chromeApi, state, key) {
   const entry = state.groups[key];
   if (!entry) return null;
-  const group = await getGroupSafe(chromeApi, entry.groupId);
+  let group = await getGroupSafe(chromeApi, entry.groupId);
   if (!group) {
     delete state.groups[key];
     await saveState(chromeApi, state);
     return null;
   }
-  if (group.title !== groupTitle(entry.name)) {
+  const title = groupTitle(entry.name);
+  if (!entry.titleMigrated && group.title === `Ago · ${entry.name}` && await isNormalWindow(chromeApi, group.windowId)) {
+    group = await chromeApi.tabGroups.update(group.id, { title });
+  }
+  if (group.title !== title) {
     // User renamed or some other group reused the id — never adopt it silently.
     delete state.groups[key];
     await saveState(chromeApi, state);
@@ -107,7 +111,8 @@ export async function validateManagedGroup(chromeApi, state, key) {
   if (!(await isNormalWindow(chromeApi, group.windowId))) {
     throw new NbError('invalid_scope', `group "${entry.name}" is not in a normal window`);
   }
-  if (entry.windowId !== group.windowId) {
+  if (!entry.titleMigrated || entry.windowId !== group.windowId) {
+    entry.titleMigrated = true;
     entry.windowId = group.windowId;
     await saveState(chromeApi, state);
   }
@@ -324,7 +329,7 @@ export function createOperations(chromeApi, { now = () => Date.now() } = {}) {
           color: colorForName(name),
           collapsed: false
         });
-        state.groups[key] = { name, groupId, windowId: win.id, createdAt: now() };
+        state.groups[key] = { name, groupId, windowId: win.id, createdAt: now(), titleMigrated: true };
         await saveState(chromeApi, state);
         const group = (await getGroupSafe(chromeApi, groupId)) || {
           id: groupId,
@@ -424,7 +429,7 @@ export function createOperations(chromeApi, { now = () => Date.now() } = {}) {
             color: colorForName(name),
             collapsed: false
           });
-          state.groups[key] = { name, groupId, windowId: tab.windowId, createdAt: now() };
+          state.groups[key] = { name, groupId, windowId: tab.windowId, createdAt: now(), titleMigrated: true };
           group = (await getGroupSafe(chromeApi, groupId)) || {
             id: groupId,
             windowId: tab.windowId,
