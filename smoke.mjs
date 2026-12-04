@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
 import { dirname, join } from 'node:path';
@@ -21,7 +21,7 @@ const fixture = createServer((_request, response) => {
   served++;
   response.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control':'no-store', 'Connection':'close' });
   response.end(`<!doctype html><title>本机测试页</title><p>Hello Chrome</p>
-    <div style="height:140vh"></div><button id="run" style="width:80px">Run</button><output id="events"></output>
+    <div style="height:140vh"></div><button id="run" style="width:80px">Run</button><input id="note" oninput="this.dataset.input=this.value" onchange="this.dataset.change=this.value"><output id="events"></output>
     <script>
       const button = document.querySelector('#run');
       button.onclick = () => {
@@ -40,20 +40,8 @@ const fixture = createServer((_request, response) => {
 });
 await new Promise(resolve => fixture.listen(0, '127.0.0.1', resolve));
 const url = `http://127.0.0.1:${fixture.address().port}/`;
-// Headless Chrome has no toolbar gesture for activeTab. Grant only the local
-// fixture origin in a disposable copy to exercise the actual MCP click path.
-const fixtureAccess = process.argv.includes('--fixture-access');
-const extension = fixtureAccess ? join(profile, 'extension') : join(root, 'extension');
+const extension = join(root, 'extension');
 const install = [join(root, 'bridge.py'), 'install'];
-if (fixtureAccess) {
-  await cp(join(root, 'extension'), extension, {recursive: true});
-  const path = join(extension, 'manifest.json');
-  const manifest = JSON.parse(await readFile(path, 'utf8'));
-  manifest.host_permissions = ['http://127.0.0.1/*'];
-  await writeFile(path, JSON.stringify(manifest));
-  const identity = manifest.key ? Buffer.from(manifest.key, 'base64') : await realpath(extension);
-  install.push(createHash('sha256').update(identity).digest('hex').slice(0,32).replace(/./g, c => String.fromCharCode(97 + parseInt(c,16))));
-}
 const edge = process.env.AGO_TEST_EDGE === "1";
 const chrome = spawn(process.env.CHROME_EXECUTABLE ?? (mac ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/opt/google/chrome/chrome'), [
   '--headless=new', `--user-data-dir=${profile}`, ...(edge ? ['--remote-debugging-port=0', `--load-extension=${extension}`, '--edge-skip-compat-layer-relaunch'] : ['--remote-debugging-pipe']), '--enable-unsafe-extension-debugging',
@@ -238,33 +226,33 @@ try {
   assert.equal(shared.ok, true, JSON.stringify(shared));
   const taken = await call('take', {tabId: handoff.id, name});
   assert.equal(taken.isError, false, JSON.stringify(taken));
-  if (fixtureAccess) {
-    for (const [index, args] of [{}, { name: '模型 B' }].entries()) {
-      const tabId = JSON.parse(created[index].content[0].text).tabs[0].tabId;
-      assert.equal((await call('click', {name, tabId, selector:'#run'})).isError, true);
-      assert.equal((await call('click', {...args, tabId, selector:'#run'})).isError, true);
-      assert.equal((await command('popupGrantAccess', {tabId})).ok, true);
-      for (const [tool, extra] of [['element',{selector:'#run'}],['resources',{}],['performance',{}]]) {
-        const result = await call(tool, {...args, tabId, ...extra});
-        assert.equal(result.isError, false, JSON.stringify(result));
-      }
-      const clicked = await call('click', {...args, tabId, selector:'#run'});
-      assert.equal(clicked.isError, false, JSON.stringify(clicked));
-      const clickResult = JSON.parse(clicked.content[0].text);
-      const pageInfo = await popup(`chrome.scripting.executeScript({target:{tabId:${tabId}},func:()=>JSON.parse(document.querySelector('#run').dataset.clickGeometry)}).then(([entry])=>entry.result)`);
-      assert.deepEqual([clickResult.x, clickResult.y], pageInfo.slice(0,2));
-      assert.ok(clickResult.y >= 0 && clickResult.y < pageInfo[2]);
-      const read = await call('read', {...args, tabId});
-      assert.match(read.content[0].text, /Done/);
-      const label = args.name || 'ago lite';
-      assert.ok(read.content[0].text.includes(`shown ${label}`), read.content[0].text);
-      let disappeared = false;
-      for (let n = 0; n < 30 && !disappeared; n++) {
-        await delay(100);
-        disappeared = (await call('read', {...args, tabId})).content[0].text.includes(`hidden ${label}`);
-      }
-      assert.ok(disappeared, `Cursor stayed visible: ${label}`);
+  for (const [index, args] of [{}, { name: '模型 B' }].entries()) {
+    const tabId = JSON.parse(created[index].content[0].text).tabs[0].tabId;
+    assert.equal((await call('click', {name, tabId, selector:'#run'})).isError, true);
+    for (const [tool, extra] of [['element',{selector:'#run'}],['resources',{}],['performance',{}]]) {
+      const result = await call(tool, {...args, tabId, ...extra});
+      assert.equal(result.isError, false, JSON.stringify(result));
     }
+    const filled = await call('fill', {...args, tabId, selector:'#note', text:'Hello'});
+    assert.equal(filled.isError, false, JSON.stringify(filled));
+    const events = await popup(`chrome.scripting.executeScript({target:{tabId:${tabId}},func:()=>({...document.querySelector('#note').dataset})}).then(([entry])=>entry.result)`);
+    assert.deepEqual(events, {input:'Hello', change:'Hello'});
+    const clicked = await call('click', {...args, tabId, selector:'#run'});
+    assert.equal(clicked.isError, false, JSON.stringify(clicked));
+    const clickResult = JSON.parse(clicked.content[0].text);
+    const pageInfo = await popup(`chrome.scripting.executeScript({target:{tabId:${tabId}},func:()=>JSON.parse(document.querySelector('#run').dataset.clickGeometry)}).then(([entry])=>entry.result)`);
+    assert.deepEqual([clickResult.x, clickResult.y], pageInfo.slice(0,2));
+    assert.ok(clickResult.y >= 0 && clickResult.y < pageInfo[2]);
+    const read = await call('read', {...args, tabId});
+    assert.match(read.content[0].text, /Done/);
+    const label = args.name || 'ago lite';
+    assert.ok(read.content[0].text.includes(`shown ${label}`), read.content[0].text);
+    let disappeared = false;
+    for (let n = 0; n < 30 && !disappeared; n++) {
+      await delay(100);
+      disappeared = (await call('read', {...args, tabId})).content[0].text.includes(`hidden ${label}`);
+    }
+    assert.ok(disappeared, `Cursor stayed visible: ${label}`);
   }
   assert.equal((await call('release', {name: '模型 B'})).isError, false);
   assert.equal((await call('reuse', {name: '模型 B'})).isError, true);

@@ -5,7 +5,6 @@ import {
   DEFAULT_NAME,
   groupTitle,
   validatePageUrl,
-  pageKey,
   clampMaxChars,
   requireSelector,
   requireFillText,
@@ -46,11 +45,6 @@ test('validatePageUrl only accepts http(s) without credentials', () => {
   assert.throws(() => validatePageUrl('not a url'), /valid URL/);
 });
 
-test('pageKey strips hash but keeps path and query', () => {
-  assert.equal(pageKey('https://a.com/p?q=1#frag'), 'https://a.com/p?q=1');
-  assert.equal(pageKey('chrome://x'), null);
-  assert.equal(pageKey('nope'), null);
-});
 
 test('clampMaxChars bounds values', () => {
   assert.equal(clampMaxChars(undefined), 20000);
@@ -130,6 +124,6 @@ test('sanitizeState drops malformed entries', () => {
   });
   assert.deepEqual(Object.keys(state.groups), ['good']);
   assert.equal(state.handoff, null);
-  assert.equal(state.grants['1'].length, 1);
+  assert.equal(state.grants, undefined);
   assert.deepEqual(sanitizeState(null), emptyState());
 });

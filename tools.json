@@ -198,7 +198,7 @@
   },
   {
     "name": "browser_read",
-    "description": "Read visible page text in a granted tab",
+    "description": "Read visible page text in a managed tab",
     "inputSchema": {
       "type": "object",
       "properties": {

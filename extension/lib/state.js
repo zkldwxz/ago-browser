@@ -12,7 +12,6 @@ import {
   normalizeName,
   validatePageUrl,
   isOrdinaryUrl,
-  pageKey,
   clampMaxChars,
   requireTabId,
   optionalTabId,
@@ -21,8 +20,7 @@ import {
   normalizeToolResult,
   emptyState,
   sanitizeState,
-  HANDOFF_TTL_MS,
-  GRANT_TTL_MS
+  HANDOFF_TTL_MS
 } from './model.js';
 import { extractPageText, safeClick, safeFill } from './page-functions.js';
 import { inspectPage } from '../inspect.js';
@@ -182,7 +180,7 @@ async function findManagedNameByGroupId(state, groupId) {
 }
 
 // ---------------------------------------------------------------------------
-// Handoff & grants (user consent, recorded from popup gestures)
+// Handoff (user consent, recorded from popup gestures)
 
 export function getValidHandoff(state, now = Date.now()) {
   const h = state.handoff;
@@ -191,37 +189,10 @@ export function getValidHandoff(state, now = Date.now()) {
   return h;
 }
 
-function pruneGrants(state, now = Date.now()) {
-  for (const [tabKey, list] of Object.entries(state.grants)) {
-    const fresh = list.filter((g) => g.expiresAt > now);
-    if (fresh.length) state.grants[tabKey] = fresh;
-    else delete state.grants[tabKey];
-  }
-}
-
-export function hasReadGrant(state, tabId, url, now = Date.now()) {
-  const key = pageKey(url);
-  if (!key) return false;
-  const list = state.grants[String(tabId)] || [];
-  return list.some((g) => g.expiresAt > now && g.pageKey === key);
-}
-
-export function addGrant(state, tabId, url, now = Date.now()) {
-  const key = pageKey(url);
-  if (!key) throw new NbError('invalid_scope', 'page is not an ordinary http(s) page');
-  pruneGrants(state, now);
-  const tabKey = String(tabId);
-  const list = state.grants[tabKey] || [];
-  const existing = list.find((g) => g.pageKey === key);
-  if (existing) existing.expiresAt = now + GRANT_TTL_MS;
-  else list.push({ pageKey: key, expiresAt: now + GRANT_TTL_MS });
-  state.grants[tabKey] = list.slice(-20);
-}
-
 // ---------------------------------------------------------------------------
 // Page action plumbing shared by read/click/fill/inspect-based actions.
 // Guards, in order: valid managed group -> tab belongs to that group ->
-// ordinary http(s) page -> normal window -> explicit user grant for this page.
+// ordinary http(s) page -> normal window.
 // Only then is the fixed page function injected. No arbitrary code, ever.
 
 async function resolveManagedTab(chromeApi, state, name, tabIdRaw) {
@@ -253,15 +224,6 @@ async function resolveManagedTab(chromeApi, state, name, tabIdRaw) {
   return { entry, group, tab, name };
 }
 
-async function assertPageGranted(state, tab) {
-  if (!hasReadGrant(state, tab.id, tab.url)) {
-    throw new NbError(
-      'no_grant',
-      'no user grant for this page: open the extension popup on that tab and press "Allow page access"'
-    );
-  }
-}
-
 async function executeInPage(chromeApi, tab, func, args) {
   let results;
   try {
@@ -284,7 +246,6 @@ async function preparePageAction(chromeApi, state, input, { selectorRequired = f
   const name = normalizeName(input.name);
   const tabIdRaw = optionalTabId(input.tabId);
   const resolved = await resolveManagedTab(chromeApi, state, name, tabIdRaw);
-  await assertPageGranted(state, resolved.tab);
   const selector = requireSelector(input.selector, { optional: !selectorRequired });
   return { tab: resolved.tab, selector, entry: resolved.entry, name };
 }
@@ -517,8 +478,7 @@ export function createOperations(chromeApi, { now = () => Date.now() } = {}) {
         const key = nameKey(name);
         const found = await validateManagedGroup(chromeApi, state, key);
         if (!found) throw new NbError('not_found', `no managed group named "${name}"`);
-        // Release management only. Tabs, the visual group and any page access
-        // already granted are untouched; nothing is closed or ungrouped.
+        // Release management only. Keep tabs and their visual group.
         delete state.groups[key];
         await saveState(chromeApi, state);
         return { released: true, name };
@@ -560,7 +520,7 @@ export function createOperations(chromeApi, { now = () => Date.now() } = {}) {
 
     // --- inspect.js-backed actions (user-owned module) ----------------------
     // performance/resources/element all run the user-provided inspectPage
-    // function inside the page through the exact same grant/scope path.
+    // function inside the page through the exact same managed-tab checks.
 
     async performance(input) {
       return inspectBackedAction(input, 'performance', false);
@@ -608,25 +568,6 @@ export function createOperations(chromeApi, { now = () => Date.now() } = {}) {
         tabId: tab.id,
         expiresInSeconds: Math.round(HANDOFF_TTL_MS / 1000)
       };
-    });
-  };
-
-  ops.popupGrantAccess = async function popupGrantAccess(input) {
-    return mutate(async (state) => {
-      const tabId = requireTabId(input.tabId);
-      const tab = await getTabSafe(chromeApi, tabId);
-      if (!tab) throw new NbError('not_found', 'tab no longer exists');
-      await assertNormalWindow(chromeApi, tab.windowId);
-      if (!isOrdinaryUrl(tab.url || '')) {
-        throw new NbError('invalid_scope', 'page access can only be granted on ordinary http(s) pages');
-      }
-      const managed = await findManagedNameByGroupId(state, tab.groupId);
-      if (!managed) {
-        throw new NbError('invalid_scope', 'page access requires the tab to be in a managed group first');
-      }
-      addGrant(state, tab.id, tab.url, now());
-      await saveState(chromeApi, state);
-      return { granted: true, tabId: tab.id, pageKey: pageKey(tab.url), minutes: Math.round(GRANT_TTL_MS / 60000) };
     });
   };
 

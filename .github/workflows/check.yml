@@ -28,16 +28,16 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked && cargo build --locked
-      - run: node smoke.mjs && node smoke.mjs --fixture-access
+      - run: node smoke.mjs
       - name: Rust MCP handshake, tool catalog and two clients against Chrome
-        run: node smoke.mjs --fixture-access
+        run: node smoke.mjs
         env:
           AGO_MCP_BINARY: ${{ github.workspace }}/target/debug/ago-browser-mcp
       - name: Edge extension and Rust MCP
         run: |
           sudo chown root:root /opt/microsoft/msedge/msedge-sandbox
           sudo chmod 4755 /opt/microsoft/msedge/msedge-sandbox
-          dbus-run-session -- node smoke.mjs --fixture-access
+          dbus-run-session -- node smoke.mjs
         env:
           AGO_TEST_EDGE: '1'
           AGO_MCP_BINARY: ${{ github.workspace }}/target/debug/ago-browser-mcp

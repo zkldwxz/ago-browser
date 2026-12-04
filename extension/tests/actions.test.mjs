@@ -216,20 +216,14 @@ test('take refuses non-http(s) pages and popup windows', async () => {
 
 // --- read / click / fill / inspect -------------------------------------------
 
-async function setupGrantedPage() {
+async function setupManagedPage() {
   const created = await setupManagedGroup('research', 'https://page.test/article');
   const tabId = created.tabs[0].tabId;
-  await ops.popupGrantAccess({ tabId });
   return { created, tabId };
 }
 
-test('read requires a user grant', async () => {
-  const created = await setupManagedGroup('research', 'https://page.test/');
-  await assert.rejects(() => ops.read({ name: 'research', tabId: created.tabs[0].tabId }), /no_grant/);
-});
-
-test('read extracts page text through the fixed function after grant', async () => {
-  const { tabId } = await setupGrantedPage();
+test('read extracts page text through the fixed function without a page grant', async () => {
+  const { tabId } = await setupManagedPage();
   helpers.setScriptHandler((func, args) => {
     assert.equal(func, extractPageText);
     assert.equal(args[0], 20000);
@@ -243,20 +237,16 @@ test('read extracts page text through the fixed function after grant', async () 
   assert.equal(call.world, 'ISOLATED');
 });
 
-test('grant is scoped to the exact page (path+query, no hash)', async () => {
-  const { tabId } = await setupGrantedPage();
-  // same page but different path => no grant
-  helpers.world.tabs.find((t) => t.id === tabId).url = 'https://page.test/other';
-  await assert.rejects(() => ops.read({ name: 'research', tabId }), /no_grant/);
-  // hash-only difference still counts as the same document
-  helpers.world.tabs.find((t) => t.id === tabId).url = 'https://page.test/article#section';
+test('read follows navigation to another origin within the managed tab', async () => {
+  const { tabId } = await setupManagedPage();
+  helpers.world.tabs.find((t) => t.id === tabId).url = 'https://other.test/';
   helpers.setScriptHandler(() => ({ title: '', url: '', text: 'ok', truncated: false }));
   const result = await ops.read({ name: 'research', tabId });
   assert.equal(result.text, 'ok');
 });
 
 test('read refuses tabs outside the named group and non-http pages', async () => {
-  const { created } = await setupGrantedPage();
+  const { created } = await setupManagedPage();
   const win = helpers.world.windows[0];
   const outsider = helpers.addTab(win, { url: 'https://outside.test/' });
   await assert.rejects(() => ops.read({ name: 'research', tabId: outsider.id }), /not in group/);
@@ -265,14 +255,8 @@ test('read refuses tabs outside the named group and non-http pages', async () =>
   await assert.rejects(() => ops.read({ name: 'research', tabId: managed }), /ordinary http/);
 });
 
-test('grant requires the tab to be managed first', async () => {
-  const win = helpers.addWindow({ type: 'normal', focused: true });
-  const tab = helpers.addTab(win, { url: 'https://x.test/' });
-  await assert.rejects(() => ops.popupGrantAccess({ tabId: tab.id }), /managed group/);
-});
-
 test('click passes selector and group name to safeClick', async () => {
-  const { tabId } = await setupGrantedPage();
+  const { tabId } = await setupManagedPage();
   helpers.setScriptHandler((func, args) => {
     assert.equal(func, safeClick);
     assert.deepEqual(args, ['#go', 'research']);
@@ -284,12 +268,12 @@ test('click passes selector and group name to safeClick', async () => {
 });
 
 test('click requires an explicit selector', async () => {
-  const { tabId } = await setupGrantedPage();
+  const { tabId } = await setupManagedPage();
   await assert.rejects(() => ops.click({ name: 'research', tabId }), /selector is required/);
 });
 
 test('fill passes fixed args and rejects overlong text', async () => {
-  const { tabId } = await setupGrantedPage();
+  const { tabId } = await setupManagedPage();
   let seenArgs = null;
   helpers.setScriptHandler((func, args) => {
     seenArgs = args;
@@ -305,7 +289,7 @@ test('fill passes fixed args and rejects overlong text', async () => {
 });
 
 test('page errors inside the page surface as page_error', async () => {
-  const { tabId } = await setupGrantedPage();
+  const { tabId } = await setupManagedPage();
   helpers.setScriptHandler(() => {
     throw new Error('element is not visible');
   });
@@ -313,7 +297,7 @@ test('page errors inside the page surface as page_error', async () => {
 });
 
 test('inspect actions call the user module with (action, selector)', async () => {
-  const { tabId } = await setupGrantedPage();
+  const { tabId } = await setupManagedPage();
   helpers.setScriptHandler((func, args) => {
     assert.equal(func, inspectPage);
     return { action: args[0], selector: args[1], ok: true };
@@ -330,16 +314,17 @@ test('inspect actions call the user module with (action, selector)', async () =>
 });
 
 test('element requires a selector; performance/resources do not', async () => {
-  const { tabId } = await setupGrantedPage();
+  const { tabId } = await setupManagedPage();
   helpers.setScriptHandler(() => ({}));
   await assert.rejects(() => ops.element({ name: 'research', tabId }), /selector is required/);
   await ops.performance({ name: 'research', tabId }); // no throw
 });
 
-test('inspect actions still enforce grants', async () => {
+test('inspect refuses released groups', async () => {
   const created = await setupManagedGroup('research', 'https://page.test/');
+  await ops.release({ name: 'research' });
   await assert.rejects(
     () => ops.performance({ name: 'research', tabId: created.tabs[0].tabId }),
-    /no_grant/
+    /no managed group/
   );
 });

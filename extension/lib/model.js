@@ -8,7 +8,6 @@ export const MAX_ERROR_LEN = 300;
 export const MAX_TEXT_CHARS = 50000;
 export const DEFAULT_TEXT_CHARS = 20000;
 export const HANDOFF_TTL_MS = 2 * 60 * 1000;
-export const GRANT_TTL_MS = 10 * 60 * 1000;
 export const KEEPALIVE_ALARM = 'nb-keepalive';
 export const KEEPALIVE_PERIOD_MIN = 0.5; // minimum reliable period in release builds
 export const STORAGE_KEY = 'nb-state-v1';
@@ -91,18 +90,6 @@ export function validatePageUrl(raw, field = 'url') {
   return parsed.toString();
 }
 
-// Page identity used for grants: scheme + host + port + path + query (no hash,
-// hash changes never reload the document).
-export function pageKey(url) {
-  try {
-    const u = new URL(url);
-    if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
-    return `${u.protocol}//${u.host}${u.pathname}${u.search}`;
-  } catch {
-    return null;
-  }
-}
-
 export function clampMaxChars(raw) {
   if (raw === undefined || raw === null) return DEFAULT_TEXT_CHARS;
   if (typeof raw !== 'number' || !Number.isFinite(raw)) {
@@ -174,7 +161,7 @@ export function normalizeToolResult(value, depth = 0) {
 }
 
 export function emptyState() {
-  return { groups: Object.create(null), handoff: null, grants: Object.create(null) };
+  return { groups: Object.create(null), handoff: null };
 }
 
 export function sanitizeState(raw) {
@@ -202,16 +189,6 @@ export function sanitizeState(raw) {
         url: typeof h.url === 'string' ? h.url : '',
         expiresAt: h.expiresAt
       };
-    }
-  }
-  if (raw.grants && typeof raw.grants === 'object') {
-    for (const [tabKey, list] of Object.entries(raw.grants)) {
-      if (!Array.isArray(list)) continue;
-      const clean = list
-        .filter((g) => g && typeof g.pageKey === 'string' && typeof g.expiresAt === 'number')
-        .slice(0, 20)
-        .map((g) => ({ pageKey: g.pageKey, expiresAt: g.expiresAt }));
-      if (clean.length) state.grants[tabKey] = clean;
     }
   }
   return state;

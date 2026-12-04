@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Ago browser",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "icons": {
     "16": "icons/16.png",
     "32": "icons/32.png",
@@ -15,10 +15,10 @@
     "tabGroups",
     "storage",
     "scripting",
-    "activeTab",
     "alarms",
     "nativeMessaging"
   ],
+  "host_permissions": ["http://*/*", "https://*/*"],
   "background": {
     "service_worker": "sw.js",
     "type": "module"

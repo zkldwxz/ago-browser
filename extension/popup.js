@@ -1,12 +1,3 @@
-// Popup logic. Sends {command, ...} messages to the service worker.
-// Commands available here (for smoke testing):
-//   {command: 'popupShareCurrent', tabId, name?}   share the current tab for one `take`
-//   {command: 'popupGrantAccess', tabId}           grant read/click/fill on this page
-//   {command: 'release', name?}                    stop managing the named group
-//   {command: 'list'}                              list managed groups
-// All other native actions (create/reuse/take/open/focus/read/click/fill/
-// performance/resources/element) also accept {command} form from this popup.
-
 const $ = (id) => document.getElementById(id);
 
 function showStatus(text, ok) {
@@ -36,23 +27,36 @@ async function refresh() {
   try {
     const result = await send('list');
     listEl.textContent = '';
+    $('count').textContent = String(result.groups.length);
     if (!result.groups.length) {
       const li = document.createElement('li');
       li.className = 'hint';
-      li.textContent = 'no managed groups yet';
+      li.textContent = '暂无托管标签组';
       listEl.appendChild(li);
       return;
     }
     for (const g of result.groups) {
       const li = document.createElement('li');
-      li.textContent = `${g.name} — ${g.tabs.length} tab${g.tabs.length === 1 ? '' : 's'}`;
+      const group = document.createElement('strong');
+      group.textContent = g.name;
+      const count = document.createElement('span');
+      count.textContent = `${g.tabs.length} 页`;
+      const release = document.createElement('button');
+      release.textContent = '释放';
+      release.setAttribute('aria-label', `释放标签组 ${g.name}`);
+      wire(release, async () => {
+        await send('release', {name:g.name});
+        showStatus(`已释放「${g.name}」，标签页保持打开。`, true);
+        await refresh();
+      });
+      li.append(group, count, release);
       listEl.appendChild(li);
     }
   } catch (err) {
     listEl.textContent = '';
     const li = document.createElement('li');
     li.className = 'hint';
-    li.textContent = `list failed: ${err.message}`;
+    li.textContent = `读取标签组失败： ${err.message}`;
     listEl.appendChild(li);
   }
 }
@@ -60,51 +64,33 @@ async function refresh() {
 async function updateCurrentTabInfo() {
   const el = $('currentTabInfo');
   const tab = await currentTab();
-  if (!tab) {
-    el.textContent = 'no active tab';
-    return;
-  }
-  const url = tab.url || '';
-  const short = url.length > 60 ? url.slice(0, 57) + '…' : url;
-  el.textContent = `current: ${short || '(no url)'} (tab ${tab.id})`;
+  const supported = /^https?:\/\//i.test(tab?.url || '');
+  $('share').disabled = !supported;
+  el.textContent = supported ? new URL(tab.url).hostname : '此页面无法分享';
 }
 
-function wire(id, handler) {
-  $(id).addEventListener('click', async () => {
+function wire(button, handler) {
+  button.addEventListener('click', async () => {
     try {
-      $(id).disabled = true;
+      button.disabled = true;
       await handler();
     } catch (err) {
       showStatus(err.message, false);
     } finally {
-      $(id).disabled = false;
+      button.disabled = false;
     }
   });
 }
 
-wire('share', async () => {
+wire($('share'), async () => {
   const tab = await currentTab();
   if (!tab) throw new Error('no active tab in this window');
   const result = await send('popupShareCurrent', { tabId: tab.id, name: nameInput() });
   showStatus(
-    `shared tab ${result.tabId} for group “${result.name}” — valid ${result.expiresInSeconds}s, single use`,
+    `已分享给「${result.name}」，等待接管。`,
     true
   );
 });
 
-wire('grant', async () => {
-  const tab = await currentTab();
-  if (!tab) throw new Error('no active tab in this window');
-  const result = await send('popupGrantAccess', { tabId: tab.id });
-  showStatus(`page access granted on this page for ${result.minutes} min`, true);
-});
-
-wire('release', async () => {
-  const name = nameInput();
-  const result = await send('release', { name });
-  showStatus(`released group “${result.name}”`, true);
-  await refresh();
-});
-
-updateCurrentTabInfo();
+updateCurrentTabInfo().catch(err => showStatus(err.message, false));
 refresh();

@@ -22,7 +22,7 @@ export const WIRE_ACTIONS = new Set([
 
 // Popup-only gestures. These exist exclusively to capture explicit user
 // consent; they are never exposed on the native wire.
-export const POPUP_ACTIONS = new Set(['popupShareCurrent', 'popupGrantAccess']);
+export const POPUP_ACTIONS = new Set(['popupShareCurrent']);
 
 export function validateEnvelope(msg) {
   if (!msg || typeof msg !== 'object' || Array.isArray(msg)) {
