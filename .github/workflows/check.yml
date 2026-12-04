@@ -24,3 +24,12 @@ jobs:
       - run: npm --prefix extension test
       - run: node --test inspect.test.mjs
       - run: node smoke.mjs && node smoke.mjs --fixture-access
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked && cargo build --locked
+      - name: Rust MCP handshake, tool catalog and two clients against Chrome
+        run: node smoke.mjs --fixture-access
+        env:
+          AGO_MCP_BINARY: ${{ github.workspace }}/target/debug/ago-browser-mcp

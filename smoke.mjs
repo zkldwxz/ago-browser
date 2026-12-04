@@ -4,6 +4,7 @@ import { spawn, execFileSync, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { chmod, cp, mkdir, mkdtemp, readFile, realpath, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { createInterface } from 'node:readline';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -74,12 +75,53 @@ function requestFor(name, args) {
   const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: `browser_${name}`, arguments: args } };
   return JSON.stringify(request) + '\n';
 }
+const rustClients = [];
+let nextClient = 0;
+async function rustClient(binary) {
+  const child = spawn(binary, [], {env, stdio:['pipe','pipe','inherit']});
+  const pending = new Map();
+  let sequence = 0;
+  const send = packet => child.stdin.write(JSON.stringify({jsonrpc:'2.0', ...packet}) + '\n');
+  createInterface({input:child.stdout}).on('line', line => {
+    const reply = JSON.parse(line);
+    pending.get(reply.id)?.(reply);
+  });
+  function request(method, params) {
+    const id = ++sequence;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { pending.delete(id); reject(Error(`Timeout: ${method}`)); }, 45000);
+      pending.set(id, reply => {
+        clearTimeout(timer);
+        pending.delete(id);
+        if (reply.error) reject(Error(JSON.stringify(reply.error)));
+        else resolve(reply.result);
+      });
+      send({method, params, id});
+    });
+  }
+  try {
+    const hello = await request('initialize', {protocolVersion:'2025-06-18', capabilities:{}, clientInfo:{name:'smoke', version:'1'}});
+    assert.equal(hello.serverInfo.name, 'ago-browser');
+    send({method:'notifications/initialized'});
+    const catalog = await request('tools/list', {});
+    const expected = JSON.parse(await readFile(join(root,'tools.json'),'utf8'));
+    assert.deepEqual(catalog.tools.map(({name,inputSchema}) => ({name,inputSchema})), expected.map(({name,inputSchema}) => ({name,inputSchema})));
+    return { request, close: () => child.stdin.end() };
+  } catch (error) { child.kill(); throw error; }
+}
 function call(name, args = {}) {
+  if (rustClients.length) {
+    const client = rustClients[nextClient++ % rustClients.length];
+    return client.request('tools/call', {name:`browser_${name}`, arguments:args});
+  }
   const pending = promisify(execFile)('python3', [join(root, 'bridge.py'), 'mcp'], { env, timeout: 35000 });
   pending.child.stdin.end(requestFor(name, args));
   return pending.then(({stdout}) => JSON.parse(stdout).result);
 }
 try {
+  if (process.env.AGO_MCP_BINARY) {
+    for (let i = 0; i < 2; i++) rustClients.push(await rustClient(process.env.AGO_MCP_BINARY));
+  }
   // Headless Chrome has no toolbar gesture for activeTab. Grant only the local
   // fixture origin in a disposable copy to exercise the actual MCP click path.
   const fixtureAccess = process.argv.includes('--fixture-access');
@@ -198,6 +240,7 @@ try {
   await cdp('Target.closeTarget', { targetId });
   console.log('Chrome + native host + MCP smoke passed');
 } finally {
+  for (const client of rustClients) client.close();
   chrome.kill();
   fixture.close();
   await exited;

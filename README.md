@@ -135,6 +135,12 @@ browser_release({"name": "调研"})
 
 ## 开发与验证
 
+### Rust MCP 服务
+
+`ago-browser-mcp` 使用 Rust MCP SDK `rmcp`，通过 stdio 提供相同的 13 个工具。Rust 进程直接通过 Unix socket 与 Chrome 原生宿主通信。按上文安装扩展，并用 `python3 bridge.py install` 登记原生宿主。在 macOS 上用 `cargo install --locked --path .` 安装 Rust 服务后，将 MCP 客户端的 `command` 设为 `ago-browser-mcp` 的绝对路径，`args` 使用 `[]`。
+
+GitHub CI 编译并检查 Rust 服务，再启动两个 Rust MCP 进程，经过初始化、工具发现、真实 Chrome 标签组和授权页面点击完成验证。
+
 ```sh
 ruff check bridge.py test_bridge.py      # Python 静态检查
 python3 -m unittest -v                   # 桥接层与 MCP 协议测试

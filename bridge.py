@@ -23,36 +23,9 @@ MANIFESTS = (
     Path.home() / "Library/Application Support/Google/Chrome/NativeMessagingHosts"
 )
 LIMIT = 1_000_000
-DEFAULT_NAME = "ago lite"
-ACTIONS = {
-    "list": ("List managed groups and their tabs", []),
-    "performance": ("Read navigation and paint timings", ["name", "tabId"]),
-    "resources": ("List recent resource timing summaries", ["name", "tabId"]),
-    "element": (
-        "Inspect element layout and computed styles",
-        ["name", "tabId", "selector"],
-    ),
-    "create": ("Create a new named group, optionally at url", ["name"]),
-    "reuse": ("Focus an existing named group", ["name"]),
-    "take": ("Move the user-shared tab into a named group", ["name"]),
-    "open": ("Open a web address inside an existing named group", ["name", "url"]),
-    "focus": ("Focus a tab in a named group", ["name", "tabId"]),
-    "release": (
-        "Stop managing a group and leave its tabs open for the human",
-        ["name"],
-    ),
-    "read": ("Read visible page text in a granted tab", ["name", "tabId"]),
-    "click": (
-        "Click a visible button or link by CSS selector",
-        ["name", "tabId", "selector"],
-    ),
-    "fill": (
-        "Fill an ordinary text field by CSS selector",
-        ["name", "tabId", "selector", "text"],
-    ),
-}
-OPTIONAL = {"create": ["url", "active"], "take": ["tabId"], "open": ["active"]}
-FIELD_TYPES = {"tabId": ("integer", int), "active": ("boolean", bool)}
+TOOLS = json.loads(Path(__file__).with_name("tools.json").read_text())
+ACTIONS = {tool["name"].removeprefix("browser_"): tool["inputSchema"] for tool in TOOLS}
+FIELD_TYPES = {"integer": int, "boolean": bool, "string": str}
 
 
 def packet(stream):
@@ -211,34 +184,7 @@ def rpc(message):
     if method == "ping":
         return {}
     if method == "tools/list":
-        tools = []
-        for action, (description, required) in ACTIONS.items():
-            keys = required + OPTIONAL.get(action, [])
-            props = {
-                key: {"type": FIELD_TYPES.get(key, ("string", str))[0]} for key in keys
-            }
-            if "active" in props:
-                props["active"].update(
-                    description="Pass false to open in the background while a person works in the foreground."
-                )
-            if "name" in props:
-                props["name"].update(
-                    default=DEFAULT_NAME,
-                    description="Optional group and click cursor name. Choose a distinct name to work in your own group.",
-                )
-            tools.append(
-                {
-                    "name": "browser_" + action,
-                    "description": description,
-                    "inputSchema": {
-                        "type": "object",
-                        "properties": props,
-                        "required": [key for key in required if key != "name"],
-                        "additionalProperties": False,
-                    },
-                }
-            )
-        return {"tools": tools}
+        return {"tools": TOOLS}
     if method == "tools/call":
         params = message["params"]
         tool = params["name"]
@@ -246,16 +192,17 @@ def rpc(message):
         if action not in ACTIONS or tool != "browser_" + action:
             raise ValueError("Unknown browser tool")
         arguments = params.get("arguments", {})
-        required = ACTIONS[action][1]
-        allowed = required + OPTIONAL.get(action, [])
-        if isinstance(arguments, dict) and "name" in allowed:
-            arguments = {"name": DEFAULT_NAME, **arguments}
-        if not isinstance(arguments, dict) or not set(
-            required
-        ) <= arguments.keys() <= set(allowed):
+        schema = ACTIONS[action]
+        fields = schema["properties"]
+        if (
+            not isinstance(arguments, dict)
+            or not set(schema["required"]) <= arguments.keys() <= fields.keys()
+        ):
             raise ValueError("Arguments do not match the browser tool schema")
+        if "name" in fields:
+            arguments = {"name": fields["name"]["default"], **arguments}
         for key, value in arguments.items():
-            if type(value) is not FIELD_TYPES.get(key, ("string", str))[1]:
+            if type(value) is not FIELD_TYPES[fields[key]["type"]]:
                 raise ValueError(f"Invalid {key}")
         try:
             reply = invoke(action, arguments)

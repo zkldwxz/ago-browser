@@ -1,0 +1,274 @@
+[
+  {
+    "name": "browser_list",
+    "description": "List managed groups and their tabs",
+    "inputSchema": {
+      "type": "object",
+      "properties": {},
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_performance",
+    "description": "Read navigation and paint timings",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": "ago lite",
+          "description": "Optional group and click cursor name. Choose a distinct name to work in your own group."
+        },
+        "tabId": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tabId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_resources",
+    "description": "List recent resource timing summaries",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": "ago lite",
+          "description": "Optional group and click cursor name. Choose a distinct name to work in your own group."
+        },
+        "tabId": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tabId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_element",
+    "description": "Inspect element layout and computed styles",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": "ago lite",
+          "description": "Optional group and click cursor name. Choose a distinct name to work in your own group."
+        },
+        "tabId": {
+          "type": "integer"
+        },
+        "selector": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tabId",
+        "selector"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_create",
+    "description": "Create a new named group, optionally at url",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": "ago lite",
+          "description": "Optional group and click cursor name. Choose a distinct name to work in your own group."
+        },
+        "url": {
+          "type": "string"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Pass false to open in the background while a person works in the foreground."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_reuse",
+    "description": "Focus an existing named group",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": "ago lite",
+          "description": "Optional group and click cursor name. Choose a distinct name to work in your own group."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_take",
+    "description": "Move the user-shared tab into a named group",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": "ago lite",
+          "description": "Optional group and click cursor name. Choose a distinct name to work in your own group."
+        },
+        "tabId": {
+          "type": "integer"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_open",
+    "description": "Open a web address inside an existing named group",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": "ago lite",
+          "description": "Optional group and click cursor name. Choose a distinct name to work in your own group."
+        },
+        "url": {
+          "type": "string"
+        },
+        "active": {
+          "type": "boolean",
+          "description": "Pass false to open in the background while a person works in the foreground."
+        }
+      },
+      "required": [
+        "url"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_focus",
+    "description": "Focus a tab in a named group",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": "ago lite",
+          "description": "Optional group and click cursor name. Choose a distinct name to work in your own group."
+        },
+        "tabId": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tabId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_release",
+    "description": "Stop managing a group and leave its tabs open for the human",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": "ago lite",
+          "description": "Optional group and click cursor name. Choose a distinct name to work in your own group."
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_read",
+    "description": "Read visible page text in a granted tab",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": "ago lite",
+          "description": "Optional group and click cursor name. Choose a distinct name to work in your own group."
+        },
+        "tabId": {
+          "type": "integer"
+        }
+      },
+      "required": [
+        "tabId"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_click",
+    "description": "Click a visible button or link by CSS selector",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": "ago lite",
+          "description": "Optional group and click cursor name. Choose a distinct name to work in your own group."
+        },
+        "tabId": {
+          "type": "integer"
+        },
+        "selector": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tabId",
+        "selector"
+      ],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "browser_fill",
+    "description": "Fill an ordinary text field by CSS selector",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "default": "ago lite",
+          "description": "Optional group and click cursor name. Choose a distinct name to work in your own group."
+        },
+        "tabId": {
+          "type": "integer"
+        },
+        "selector": {
+          "type": "string"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "tabId",
+        "selector",
+        "text"
+      ],
+      "additionalProperties": false
+    }
+  }
+]
