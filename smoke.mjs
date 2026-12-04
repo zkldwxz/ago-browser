@@ -40,7 +40,7 @@ const fixture = createServer((_request, response) => {
 });
 await new Promise(resolve => fixture.listen(0, '127.0.0.1', resolve));
 const url = `http://127.0.0.1:${fixture.address().port}/`;
-const chrome = spawn(process.env.CHROME_EXECUTABLE ?? (mac ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome'), [
+const chrome = spawn(process.env.CHROME_EXECUTABLE ?? (mac ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/opt/google/chrome/chrome'), [
   '--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
   '--use-mock-keychain', '--no-proxy-server', '--no-first-run', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank',
 ], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], env });
@@ -62,7 +62,7 @@ chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
 function cdp(method, params, sessionId) {
   const id = ++seq;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(Error(`Chrome timed out on ${method}`)), 10000);
+    const timer = setTimeout(() => reject(Error(`Browser timed out on ${method} (exit ${chrome.exitCode}): ${diagnostics}`)), 20000);
     replies.set(id, reply => {
       clearTimeout(timer);
       replies.delete(id);

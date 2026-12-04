@@ -37,7 +37,7 @@ jobs:
         run: node smoke.mjs --fixture-access
         env:
           AGO_MCP_BINARY: ${{ github.workspace }}/target/debug/ago-browser-mcp
-          CHROME_EXECUTABLE: microsoft-edge
+          CHROME_EXECUTABLE: /opt/microsoft/msedge/msedge
 
   build:
     runs-on: ubuntu-24.04

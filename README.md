@@ -3,12 +3,12 @@
 [![Check](https://github.com/zkldwxz/ago-browser/actions/workflows/check.yml/badge.svg)](https://github.com/zkldwxz/ago-browser/actions/workflows/check.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-让多个 MCP 智能体和你一起在同一个日常使用的 Chrome 里工作。
+让多个 MCP 智能体和你一起在日常使用的 Chrome、Edge 或 Chromium 里工作。
 
 Ago browser 是一个独立的 Chrome 扩展加本机 MCP 服务。它把智能体的工作放进**有名字的标签组**：智能体 A 在「调研」组里翻资料，智能体 B 在「核对」组里复查，你自己的标签页不受影响。你在 Chrome 里看到的就是它们正在操作的那一页，随时可以接手。
 
 ```text
-MCP 客户端 ──stdio──▶ bridge.py mcp ──Unix socket──▶ bridge.py native ──Native Messaging──▶ Chrome 扩展 ──▶ 命名标签组
+MCP 客户端 → ago-browser-mcp → 本机宿主 → Chromium 扩展 → 命名标签组
 ```
 
 ## 它解决什么
@@ -20,43 +20,34 @@ MCP 客户端 ──stdio──▶ bridge.py mcp ──Unix socket──▶ brid
 
 ## 安装
 
-**环境要求**：macOS、Google Chrome 116 或更新版本、Python 3.10 或更新版本。无需安装任何第三方依赖。
+在 [GitHub Actions](https://github.com/zkldwxz/ago-browser/actions/workflows/check.yml) 选择成功的运行，在 **Artifacts** 下载与你机器匹配的包。解开下载文件及其中的 ZIP，将程序和 `extension` 目录放在固定位置。Linux 和 macOS 包也包含原生宿主所需的 Python 脚本和工具定义。
+
+| 系统 | 构建目标 | 本机依赖 |
+| --- | --- | --- |
+| Linux | x86_64、ARM64，glibc 2.28+ | Python 3.10+ |
+| macOS | Intel、Apple Silicon，13+ | Python 3.10+ |
+| Windows | x64 | 包内 `.exe` 同时提供 MCP 服务和原生宿主 |
+
+1. 在 Chrome 或 Chromium 打开 `chrome://extensions`，在 Edge 打开 `edge://extensions`。开启开发者模式，加载包内的 `extension` 文件夹。复制浏览器显示的扩展 ID。
+2. 在解压目录运行对应的登记命令，将 `EXTENSION_ID` 替换为刚复制的值。示例登记 Edge；Chrome 使用 `chrome`，Chromium 使用 `chromium`。如果使用多个浏览器，可按各自的 ID 分别登记。
+3. 在扩展管理页重新加载 Ago browser。将 MCP 客户端的 stdio `command` 指向包中 `ago-browser-mcp`（Windows 为 `ago-browser-mcp.exe`）的绝对路径，`args` 填 `[]`。
+
+**Linux / macOS**
 
 ```sh
-git clone https://github.com/zkldwxz/ago-browser.git
-cd ago-browser
-python3 bridge.py install
+python3 bridge.py install EXTENSION_ID --browser edge
+chmod +x ./ago-browser-mcp
 ```
 
-`bridge.py install` 会为当前用户登记本机消息宿主 `dev.ago.browser`，并根据 `extension` 目录推导扩展 ID。它写入两个位置：
+**Windows PowerShell**
 
-- `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/dev.ago.browser.json`
-- `~/Library/Application Support/Ago browser/native-host`（启动器脚本）
-
-然后加载扩展：
-
-1. 打开 `chrome://extensions`，开启右上角「开发者模式」。
-2. 点击「加载已解压的扩展程序」，选择仓库里的 `extension` 目录。
-3. 如果之前已经加载过，点击一次「重新加载」。
-
-> 移动或重命名仓库目录后，扩展 ID 会变化，需要重新运行 `python3 bridge.py install`。也可以显式传入 Chrome 显示的扩展 ID：`python3 bridge.py install <扩展 ID>`。
-
-### 接入 MCP 客户端
-
-在客户端的 MCP 设置里新增一个 stdio 服务。`command` 填 Python 可执行文件的绝对路径，`args` 填 `bridge.py` 的绝对路径和 `mcp`。把下面的路径换成你机器上的实际路径：
-
-```json
-{
-  "mcpServers": {
-    "ago-browser": {
-      "command": "/absolute/path/to/python3",
-      "args": ["/absolute/path/to/ago-browser/bridge.py", "mcp"]
-    }
-  }
-}
+```powershell
+.\ago-browser-mcp.exe install EXTENSION_ID edge
 ```
 
-用 `which python3` 查看解释器路径。`install` 会把它自己的解释器路径写进本机宿主的启动器，`mcp` 进程与之独立，两者各自只需要是 Python 3.10 或更新版本。
+Linux 使用 `$XDG_CONFIG_HOME` 或 `~/.config` 下对应浏览器的 `NativeMessagingHosts`；macOS 使用 `~/Library/Application Support` 下对应浏览器的目录。Windows 写入当前用户的原生宿主注册表项和 `%LOCALAPPDATA%\Ago browser` 中的清单。移动程序或扩展目录后，请重新登记。
+
+Linux 和 macOS 也可直接使用源码中的 `python3 /绝对路径/bridge.py mcp`。其他 Chromium 衍生浏览器需要支持 MV3、标签组和 Native Messaging，并使用该浏览器规定的宿主登记位置。
 
 ## 使用
 
@@ -129,17 +120,15 @@ browser_release({"name": "调研"})
 - **命令按序执行，不是并行。** 来自不同 MCP 客户端的命令经过同一个本机宿主排队，扩展也用单一队列逐个处理。Ago browser 提供的是「在同一个 Chrome 里协作」，不是并行执行多个 Chrome 的加速方案。
 - **页面操作范围是刻意收窄的。** 只能点击 `<button>`、`<a>`、`input[type=button]` 或带 `role=button` / `role=link` 的元素；只能填写文本类 `<input>`、`<textarea>` 和 `contenteditable`。不会填写密码、支付、验证码等敏感字段，不会执行任意脚本。
 - **只处理普通 http(s) 页面。** `chrome://`、扩展页、文件页等不在工作范围内。扩展不会在隐身窗口中运行。
-- **一个 macOS 用户对应一个 Chrome 配置。** 同一用户下同时运行的多个 Chrome 配置文件只有一个能连接到宿主。
-- **Chrome 未运行时**，`create`、`reuse`、`take` 会在已登记宿主的前提下尝试启动 Google Chrome 并重试连接；其他命令直接返回错误。
+- **一个系统用户同时连接一个浏览器配置。** 同一用户下同时运行的多个 Chrome 配置文件只有一个能连接到宿主。
+- **macOS 上已登记 Chrome 且 Chrome 未运行时**，`create`、`reuse`、`take` 会在已登记宿主的前提下尝试启动 Google Chrome 并重试连接；其他平台和浏览器请先启动已启用扩展的浏览器。
 - **重命名组会让它脱离管理。** 如果你在 Chrome 里手动改了标签组标题，扩展会把它视为不再受管理，不会悄悄重新接管。
 
 ## 开发与验证
 
 ### Rust MCP 服务
 
-`ago-browser-mcp` 使用 Rust MCP SDK `rmcp`，通过 stdio 提供相同的 13 个工具。Rust 进程直接通过 Unix socket 与 Chrome 原生宿主通信。按上文安装扩展，并用 `python3 bridge.py install` 登记原生宿主。在 macOS 上用 `cargo install --locked --path .` 安装 Rust 服务后，将 MCP 客户端的 `command` 设为 `ago-browser-mcp` 的绝对路径，`args` 使用 `[]`。
-
-GitHub CI 编译并检查 Rust 服务，再启动两个 Rust MCP 进程，经过初始化、工具发现、真实 Chrome 标签组和授权页面点击完成验证。
+`ago-browser-mcp` 使用 `rmcp` 提供 13 个工具。Linux 和 macOS 通过 Unix socket 连接 Python 原生宿主。Windows 使用本地命名管道，由浏览器启动同一份 `.exe` 作为宿主。GitHub 的运行器全部使用 Ubuntu，在 Linux 上执行测试并为三个系统打包。跨平台编译与目标系统上的浏览器实测是两种验证，详见各工作流步骤。
 
 ```sh
 ruff check bridge.py test_bridge.py      # Python 静态检查
