@@ -185,3 +185,31 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn validate_create(args: Value) -> Result<Map<String, Value>, ErrorData> {
+        let tools: Vec<Tool> = serde_json::from_str(include_str!("../tools.json")).unwrap();
+        let create = tools.iter().find(|t| t.name == "browser_create").unwrap();
+        let mut args = args.as_object().unwrap().clone();
+        validate(create, &mut args)?;
+        Ok(args)
+    }
+
+    #[test]
+    fn names_default_only_when_omitted() {
+        assert_eq!(validate_create(json!({})).unwrap()["name"], "ago lite");
+        assert_eq!(
+            validate_create(json!({"name":"调研"})).unwrap()["name"],
+            "调研"
+        );
+    }
+
+    #[test]
+    fn rejects_reserved_and_mistyped_arguments() {
+        assert!(validate_create(json!({"action":"take"})).is_err());
+        assert!(validate_create(json!({"active":"false"})).is_err());
+    }
+}
