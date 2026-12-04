@@ -34,7 +34,10 @@ jobs:
         env:
           AGO_MCP_BINARY: ${{ github.workspace }}/target/debug/ago-browser-mcp
       - name: Edge extension and Rust MCP
-        run: xvfb-run -a node smoke.mjs --fixture-access
+        run: |
+          sudo chown root:root /opt/microsoft/msedge/msedge-sandbox
+          sudo chmod 4755 /opt/microsoft/msedge/msedge-sandbox
+          xvfb-run -a node smoke.mjs --fixture-access
         env:
           AGO_TEST_DISPLAY: '1'
           AGO_MCP_BINARY: ${{ github.workspace }}/target/debug/ago-browser-mcp
