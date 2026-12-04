@@ -80,7 +80,9 @@ class BridgeTest(unittest.TestCase):
             patch.object(
                 bridge,
                 "STATE",
-                Path(home) / "Library/Application Support/Ago browser",
+                Path(home)
+                / ("Library/Application Support" if bridge.MAC else ".local/state")
+                / "Ago browser",
             ),
         ):
             directory = Path(bridge.endpoint())

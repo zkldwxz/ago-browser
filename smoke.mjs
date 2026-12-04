@@ -13,7 +13,8 @@ import { promisify } from 'node:util';
 // Native messaging runs the host through a shebang on macOS. Keep its path
 // short even on runners whose TMPDIR is nested under a long job directory.
 const profile = await mkdtemp(join('/tmp', 'ago-browser-test-'));
-const env = { ...process.env, HOME: profile };
+const mac = process.platform === 'darwin';
+const env = { ...process.env, HOME: profile, XDG_CONFIG_HOME: join(profile,'.config'), XDG_STATE_HOME: join(profile,'.local/state') };
 const root = fileURLToPath(new URL('.', import.meta.url));
 let served = 0;
 const fixture = createServer((_request, response) => {
@@ -39,7 +40,7 @@ const fixture = createServer((_request, response) => {
 });
 await new Promise(resolve => fixture.listen(0, '127.0.0.1', resolve));
 const url = `http://127.0.0.1:${fixture.address().port}/`;
-const chrome = spawn(process.env.CHROME_EXECUTABLE ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', [
+const chrome = spawn(process.env.CHROME_EXECUTABLE ?? (mac ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : 'google-chrome'), [
   '--headless=new', `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
   '--use-mock-keychain', '--no-proxy-server', '--no-first-run', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank',
 ], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], env });
@@ -138,7 +139,7 @@ try {
   }
   execFileSync('python3', install, { env });
   const filename = 'dev.ago.browser.json';
-  const installed = join(profile, 'Library/Application Support/Google/Chrome/NativeMessagingHosts', filename);
+  const installed = join(profile, mac ? 'Library/Application Support/Google/Chrome/NativeMessagingHosts' : '.config/google-chrome/NativeMessagingHosts', filename);
   const manifest = JSON.parse(await readFile(installed, 'utf8'));
   const wrapper = join(profile, 'test-host');
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
@@ -146,6 +147,11 @@ try {
   await chmod(wrapper, 0o700);
   await mkdir(join(profile, 'NativeMessagingHosts'), { recursive: true });
   const registration = JSON.stringify({ ...manifest, path: wrapper });
+  if (!mac) {
+    const testing = join(profile,'.config/google-chrome-for-testing/NativeMessagingHosts');
+    await mkdir(testing,{recursive:true});
+    await writeFile(join(testing,filename),registration);
+  }
   await writeFile(join(profile, 'NativeMessagingHosts', filename), registration);
   for (const brand of ['Google/Chrome for Testing', 'Chromium']) {
     const hostFile = join(profile, 'Library/Application Support', brand, 'NativeMessagingHosts', filename);
@@ -245,7 +251,7 @@ try {
   fixture.close();
   await exited;
   await rm(profile, { recursive: true, force: true, maxRetries: 3 });
-  const suffix = createHash('sha256').update(join(profile, 'Library/Application Support/Ago browser')).digest('hex').slice(0, 16);
+  const suffix = createHash('sha256').update(join(profile, mac ? 'Library/Application Support/Ago browser' : '.local/state/Ago browser')).digest('hex').slice(0, 16);
   const socketDir = join('/tmp', 'ago-browser-' + suffix);
   for (const file of ['host.lock', 'chrome.sock']) {
     await unlink(join(socketDir, file)).catch(error => { if (error.code !== 'ENOENT') throw error; });

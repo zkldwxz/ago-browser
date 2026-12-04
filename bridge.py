@@ -18,10 +18,23 @@ import uuid
 from pathlib import Path
 
 HOST = "dev.ago.browser"
-STATE = Path.home() / "Library/Application Support/Ago browser"
-MANIFESTS = (
-    Path.home() / "Library/Application Support/Google/Chrome/NativeMessagingHosts"
+MAC = sys.platform == "darwin"
+STATE = (
+    Path.home() / "Library/Application Support"
+    if MAC
+    else Path(os.environ.get("XDG_STATE_HOME") or Path.home() / ".local/state")
+) / "Ago browser"
+CONFIG = (
+    Path.home() / "Library/Application Support"
+    if MAC
+    else Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
 )
+BROWSERS = {
+    "chrome": "Google/Chrome" if MAC else "google-chrome",
+    "edge": "Microsoft Edge" if MAC else "microsoft-edge",
+    "chromium": "Chromium" if MAC else "chromium",
+}
+MANIFESTS = CONFIG / BROWSERS["chrome"] / "NativeMessagingHosts"
 LIMIT = 1_000_000
 TOOLS = json.loads(Path(__file__).with_name("tools.json").read_text())
 ACTIONS = {tool["name"].removeprefix("browser_"): tool["inputSchema"] for tool in TOOLS}
@@ -255,7 +268,9 @@ def mcp():
         print(json.dumps(response), flush=True)
 
 
-def install(extension_id):
+def install(extension_id, browser=None):
+    if os.name == "nt":
+        raise SystemExit("Use ago-browser-mcp.exe install EXTENSION_ID on Windows")
     if extension_id is None:
         extension = Path(__file__).resolve().parent / "extension"
         manifest = json.loads((extension / "manifest.json").read_text())
@@ -268,7 +283,6 @@ def install(extension_id):
         extension_id = "".join(chr(ord("a") + int(n, 16)) for n in digest)
     if not re.fullmatch("[a-p]{32}", extension_id):
         raise ValueError("Expected the 32-letter Chrome extension ID")
-    MANIFESTS.mkdir(parents=True, exist_ok=True)
     STATE.mkdir(parents=True, exist_ok=True)
     launcher = STATE / "native-host"
     with tempfile.NamedTemporaryFile("w", dir=STATE, delete=False) as handle:
@@ -286,9 +300,12 @@ def install(extension_id):
         "type": "stdio",
         "allowed_origins": [f"chrome-extension://{extension_id}/"],
     }
-    with tempfile.NamedTemporaryFile("w", dir=MANIFESTS, delete=False) as handle:
-        json.dump(manifest, handle)
-    os.replace(handle.name, MANIFESTS / (HOST + ".json"))
+    for brand in [browser] if browser else BROWSERS:
+        manifests = CONFIG / BROWSERS[brand] / "NativeMessagingHosts"
+        manifests.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", dir=manifests, delete=False) as handle:
+            json.dump(manifest, handle)
+        os.replace(handle.name, manifests / (HOST + ".json"))
     print(f"Registered {HOST} for {extension_id}")
 
 
@@ -297,11 +314,13 @@ if __name__ == "__main__":
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("native")
     commands.add_parser("mcp")
-    commands.add_parser("install").add_argument("extension_id", nargs="?")
+    installer = commands.add_parser("install")
+    installer.add_argument("extension_id", nargs="?")
+    installer.add_argument("--browser", choices=BROWSERS)
     args = parser.parse_args()
     if args.command == "native":
         native()
     elif args.command == "mcp":
         mcp()
     else:
-        install(args.extension_id)
+        install(args.extension_id, args.browser)

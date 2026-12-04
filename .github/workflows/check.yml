@@ -7,8 +7,8 @@ permissions:
 
 jobs:
   check:
-    runs-on: macos-15-intel
-    timeout-minutes: 10
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -23,13 +23,72 @@ jobs:
       - run: npm --prefix extension run check
       - run: npm --prefix extension test
       - run: node --test inspect.test.mjs
-      - run: node smoke.mjs && node smoke.mjs --fixture-access
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
       - run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked && cargo build --locked
+      - run: node smoke.mjs && node smoke.mjs --fixture-access
       - name: Rust MCP handshake, tool catalog and two clients against Chrome
         run: node smoke.mjs --fixture-access
         env:
           AGO_MCP_BINARY: ${{ github.workspace }}/target/debug/ago-browser-mcp
+      - name: Edge extension and Rust MCP
+        run: node smoke.mjs --fixture-access
+        env:
+          AGO_MCP_BINARY: ${{ github.workspace }}/target/debug/ago-browser-mcp
+          CHROME_EXECUTABLE: microsoft-edge
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [x86_64-unknown-linux-gnu, aarch64-unknown-linux-gnu, x86_64-apple-darwin, aarch64-apple-darwin, x86_64-pc-windows-gnu]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build Linux or macOS binary
+        if: ${{ !contains(matrix.target, 'windows') }}
+        env:
+          TARGET: ${{ matrix.target }}
+          MACOSX_DEPLOYMENT_TARGET: '13.0'
+        run: |
+          python3 -m venv "$RUNNER_TEMP/cross"
+          source "$RUNNER_TEMP/cross/bin/activate"
+          pip install cargo-zigbuild==0.24.1 ziglang==0.15.2
+          ln -sf "$(python -c 'import ziglang; print(ziglang.__path__[0])')/zig" "$VIRTUAL_ENV/bin/zig"
+          if [[ "$TARGET" == *apple* ]]; then
+            curl -fLsS --retry 3 https://github.com/joseluisq/macosx-sdks/releases/download/26.1/MacOSX26.1.sdk.tar.xz -o "$RUNNER_TEMP/sdk.tar.xz"
+            echo "beee7212d265a6d2867d0236cc069314b38d5fb3486a6515734e76fa210c784c  $RUNNER_TEMP/sdk.tar.xz" | sha256sum -c -
+            tar -xf "$RUNNER_TEMP/sdk.tar.xz" -C "$RUNNER_TEMP"
+            export SDKROOT="$RUNNER_TEMP/MacOSX26.1.sdk"
+            cargo zigbuild --locked --release --target "$TARGET"
+          else
+            cargo zigbuild --locked --release --target "$TARGET.2.28"
+          fi
+      - name: Build Windows binary
+        if: contains(matrix.target, 'windows')
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y gcc-mingw-w64-x86-64
+          cargo build --locked --release --target x86_64-pc-windows-gnu
+      - name: Package MCP and browser extension
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir package
+          binary=ago-browser-mcp
+          if [[ "$TARGET" == *windows* ]]; then binary+=.exe; fi
+          cp "target/$TARGET/release/$binary" package/
+          cp -r extension README.md LICENSE package/
+          if [[ "$TARGET" != *windows* ]]; then cp bridge.py tools.json package/; fi
+          file "package/$binary"
+          (cd package && zip -qr "../ago-browser-$TARGET.zip" .)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ago-browser-${{ matrix.target }}
+          path: ago-browser-${{ matrix.target }}.zip
