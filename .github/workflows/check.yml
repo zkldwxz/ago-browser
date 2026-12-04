@@ -37,9 +37,9 @@ jobs:
         run: |
           sudo chown root:root /opt/microsoft/msedge/msedge-sandbox
           sudo chmod 4755 /opt/microsoft/msedge/msedge-sandbox
-          xvfb-run -a node smoke.mjs --fixture-access
+          dbus-run-session -- node smoke.mjs --fixture-access
         env:
-          AGO_TEST_DISPLAY: '1'
+          AGO_TEST_EDGE: '1'
           AGO_MCP_BINARY: ${{ github.workspace }}/target/debug/ago-browser-mcp
           CHROME_EXECUTABLE: /opt/microsoft/msedge/msedge
 

@@ -40,8 +40,23 @@ const fixture = createServer((_request, response) => {
 });
 await new Promise(resolve => fixture.listen(0, '127.0.0.1', resolve));
 const url = `http://127.0.0.1:${fixture.address().port}/`;
+// Headless Chrome has no toolbar gesture for activeTab. Grant only the local
+// fixture origin in a disposable copy to exercise the actual MCP click path.
+const fixtureAccess = process.argv.includes('--fixture-access');
+const extension = fixtureAccess ? join(profile, 'extension') : join(root, 'extension');
+const install = [join(root, 'bridge.py'), 'install'];
+if (fixtureAccess) {
+  await cp(join(root, 'extension'), extension, {recursive: true});
+  const path = join(extension, 'manifest.json');
+  const manifest = JSON.parse(await readFile(path, 'utf8'));
+  manifest.host_permissions = ['http://127.0.0.1/*'];
+  await writeFile(path, JSON.stringify(manifest));
+  const identity = manifest.key ? Buffer.from(manifest.key, 'base64') : await realpath(extension);
+  install.push(createHash('sha256').update(identity).digest('hex').slice(0,32).replace(/./g, c => String.fromCharCode(97 + parseInt(c,16))));
+}
+const edge = process.env.AGO_TEST_EDGE === "1";
 const chrome = spawn(process.env.CHROME_EXECUTABLE ?? (mac ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/opt/google/chrome/chrome'), [
-  ...(process.env.AGO_TEST_DISPLAY ? [] : ['--headless=new']), `--user-data-dir=${profile}`, '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
+  '--headless=new', `--user-data-dir=${profile}`, ...(edge ? ['--remote-debugging-port=0', `--load-extension=${extension}`, '--edge-skip-compat-layer-relaunch'] : ['--remote-debugging-pipe']), '--enable-unsafe-extension-debugging',
   '--use-mock-keychain', '--no-proxy-server', '--no-first-run', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank',
 ], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], env });
 let diagnostics = '';
@@ -65,6 +80,7 @@ chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
     replies.get(reply.id)?.(reply);
   }
 });
+let ws;
 function cdp(method, params, sessionId) {
   const id = ++seq;
   return new Promise((resolve, reject) => {
@@ -75,7 +91,9 @@ function cdp(method, params, sessionId) {
       if (reply.error) reject(Error(reply.error.message));
       else resolve(reply.result);
     });
-    chrome.stdio[3].write(JSON.stringify({ id, method, params, sessionId }) + '\0');
+    const message = JSON.stringify({ id, method, params, sessionId });
+    if (ws) ws.send(message);
+    else chrome.stdio[3].write(message + '\0');
   });
 }
 function requestFor(name, args) {
@@ -129,20 +147,6 @@ try {
   if (process.env.AGO_MCP_BINARY) {
     for (let i = 0; i < 2; i++) rustClients.push(await rustClient(process.env.AGO_MCP_BINARY));
   }
-  // Headless Chrome has no toolbar gesture for activeTab. Grant only the local
-  // fixture origin in a disposable copy to exercise the actual MCP click path.
-  const fixtureAccess = process.argv.includes('--fixture-access');
-  const extension = fixtureAccess ? join(profile, 'extension') : join(root, 'extension');
-  const install = [join(root, 'bridge.py'), 'install'];
-  if (fixtureAccess) {
-    await cp(join(root, 'extension'), extension, {recursive: true});
-    const path = join(extension, 'manifest.json');
-    const manifest = JSON.parse(await readFile(path, 'utf8'));
-    manifest.host_permissions = ['http://127.0.0.1/*'];
-    await writeFile(path, JSON.stringify(manifest));
-    const identity = manifest.key ? Buffer.from(manifest.key, 'base64') : await realpath(extension);
-    install.push(createHash('sha256').update(identity).digest('hex').slice(0,32).replace(/./g, c => String.fromCharCode(97 + parseInt(c,16))));
-  }
   execFileSync('python3', install, { env });
   const filename = 'dev.ago.browser.json';
   const installed = join(profile, mac ? 'Library/Application Support/Google/Chrome/NativeMessagingHosts' : '.config/google-chrome/NativeMessagingHosts', filename);
@@ -164,7 +168,23 @@ try {
     await mkdir(dirname(hostFile), {recursive:true});
     await writeFile(hostFile, registration);
   }
-  const { id } = await cdp('Extensions.loadUnpacked', { path: extension });
+  let id;
+  if (edge) {
+    let portFile;
+    for (let i=0; i<200; i++) {
+      portFile = await readFile(join(profile,'DevToolsActivePort'),'utf8').catch(() => '');
+      if (portFile.includes('/devtools/browser/')) break;
+      await delay(100);
+    }
+    const [port, path] = portFile.trim().split('\n');
+    assert.ok(path, 'Edge did not expose a debugging endpoint');
+    ws = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+    await new Promise((resolve,reject) => {ws.onopen=resolve; ws.onerror=reject;});
+    ws.onmessage = ({data}) => { const reply=JSON.parse(data); replies.get(reply.id)?.(reply); };
+    id = manifest.allowed_origins[0].split('/')[2];
+  } else {
+    ({ id } = await cdp('Extensions.loadUnpacked', { path: extension }));
+  }
   assert.deepEqual(manifest.allowed_origins, [`chrome-extension://${id}/`]);
   const popupUrl = `chrome-extension://${id}/popup.html`;
   const { targetId } = await cdp('Target.createTarget', { url: popupUrl });
@@ -256,6 +276,7 @@ try {
   throw error;
 } finally {
   for (const client of rustClients) client.close();
+  ws?.close();
   chrome.kill();
   fixture.close();
   await exited;
