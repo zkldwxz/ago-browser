@@ -20,7 +20,7 @@ MCP 客户端 → ago-browser-mcp → 本机宿主 → Chromium 扩展 → 命�
 
 ## 安装
 
-在 [GitHub Actions](https://github.com/zkldwxz/ago-browser/actions/workflows/check.yml) 选择成功的运行，在 **Artifacts** 下载与你机器匹配的包。解开下载文件及其中的 ZIP，将程序和 `extension` 目录放在固定位置。Linux 和 macOS 包也包含原生宿主所需的 Python 脚本和工具定义。
+在 [Releases](https://github.com/zkldwxz/ago-browser/releases) 下载对应系统的 ZIP 并解压，将程序和 `extension` 目录放在固定位置。每次提交的最新构建也可以从 [GitHub Actions](https://github.com/zkldwxz/ago-browser/actions/workflows/check.yml) 获取：选择成功的运行，在 **Artifacts** 下载对应包，先解开外层文件，再解开其中的 ZIP。Linux 和 macOS 包也包含原生宿主所需的 Python 脚本和工具定义。
 
 | 系统 | 构建目标 | 本机依赖 |
 | --- | --- | --- |
