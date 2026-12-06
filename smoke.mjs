@@ -2,10 +2,11 @@
 import assert from 'node:assert/strict';
 import { spawn, execFileSync, execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
+import { existsSync, readdirSync } from 'node:fs';
 import { chmod, mkdir, mkdtemp, readFile, rm, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
-import { dirname, join } from 'node:path';
+import { dirname, basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
@@ -43,31 +44,78 @@ const url = `http://127.0.0.1:${fixture.address().port}/`;
 const extension = join(root, 'extension');
 const install = [join(root, 'bridge.py'), 'install'];
 const edge = process.env.AGO_TEST_EDGE === "1";
-const chrome = spawn(process.env.CHROME_EXECUTABLE ?? (mac ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/opt/google/chrome/chrome'), [
+// The browser runs in its own process group so teardown reaches its helper
+// processes, and one that never comes up is launched a second time.
+const command = process.env.CHROME_EXECUTABLE ?? (mac ? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome' : '/opt/google/chrome/chrome');
+const browserArgs = [
   '--headless=new', `--user-data-dir=${profile}`, ...(edge ? ['--remote-debugging-port=0', `--load-extension=${extension}`, '--edge-skip-compat-layer-relaunch'] : ['--remote-debugging-pipe']), '--enable-unsafe-extension-debugging',
   '--use-mock-keychain', '--no-proxy-server', '--no-first-run', '--disable-background-networking', '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', 'about:blank',
-], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], env });
-let diagnostics = '';
-chrome.stderr.setEncoding('utf8').on('data', text => { diagnostics = (diagnostics + text).slice(-5000); });
-const exited = new Promise(resolve => chrome.once('exit', resolve));
-const replies = new Map();
-for (const pipe of [chrome.stdio[3], chrome.stdio[4]]) {
-  pipe.on('error', error => {
-    const message = `${error.message}\n${diagnostics}`;
-    for (const settle of [...replies.values()]) settle({error:{message}});
-  });
-}
+];
+let chrome, exited, diagnostics = '', launchedAt = 0;
 let seq = 0;
 let buffered = '';
-chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
-  buffered += chunk;
-  let end;
-  while ((end = buffered.indexOf('\0')) >= 0) {
-    const reply = JSON.parse(buffered.slice(0, end));
-    buffered = buffered.slice(end + 1);
-    replies.get(reply.id)?.(reply);
+const replies = new Map();
+function launch() {
+  launchedAt = Date.now();
+  chrome = spawn(command, browserArgs, { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'], env, detached: process.platform !== 'win32' });
+  chrome.stderr.setEncoding('utf8').on('data', text => { diagnostics = (diagnostics + text).slice(-5000); });
+  exited = new Promise(resolve => chrome.once('exit', resolve));
+  for (const pipe of [chrome.stdio[3], chrome.stdio[4]]) {
+    pipe.on('error', error => {
+      const message = `${error.message}\n${diagnostics}`;
+      for (const settle of [...replies.values()]) settle({error:{message}});
+    });
   }
-});
+  chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
+    buffered += chunk;
+    let end;
+    while ((end = buffered.indexOf('\0')) >= 0) {
+      const reply = JSON.parse(buffered.slice(0, end));
+      buffered = buffered.slice(end + 1);
+      replies.get(reply.id)?.(reply);
+    }
+  });
+}
+launch();
+function signalBrowser(signal) {
+  if (!chrome || chrome.exitCode !== null || chrome.signalCode !== null) return;
+  try { process.kill(-chrome.pid, signal); } catch { chrome.kill(signal); }
+}
+// Edge writes DevToolsActivePort once its debugging server listens.
+async function waitForEndpoint(limitMs) {
+  const started = Date.now();
+  let portFile;
+  do {
+    portFile = await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '');
+    if (portFile.includes('/devtools/browser/')) break;
+    if (chrome.exitCode !== null || chrome.signalCode !== null) {
+      throw new Error(`Browser exited with ${chrome.exitCode ?? chrome.signalCode} before exposing a debugging endpoint`);
+    }
+    await delay(100);
+  } while (Date.now() - started < limitMs);
+  const [port, path] = portFile.trim().split('\n');
+  if (!path) throw new Error(`Browser did not expose a debugging endpoint within ${limitMs} ms`);
+  console.log(`Debugging endpoint ready ${Date.now() - launchedAt} ms after launch`);
+  return { port, path };
+}
+// What a browser that never came up looks like: its processes, and how far the
+// profile got.
+function startupDiagnostics() {
+  const out = [];
+  try {
+    const related = new RegExp(`${basename(command)}|msedge|chrome`, 'i');
+    out.push(
+      execFileSync('ps', ['-eo', 'pid,ppid,stat,etime,args'], { encoding: 'utf8' })
+        .split('\n').filter((line) => related.test(line)).slice(0, 30)
+        .map((line) => line.trim().slice(0, 220)).join('\n')
+    );
+  } catch { /* ps is best effort */ }
+  try {
+    const entries = readdirSync(profile);
+    out.push(`profile: ${entries.length} entries${existsSync(join(profile, 'DevToolsActivePort')) ? ', DevToolsActivePort present' : ''}`);
+  } catch { /* profile is already gone */ }
+  return out.join('\n');
+}
 let ws;
 function cdp(method, params, sessionId) {
   const id = ++seq;
@@ -158,16 +206,29 @@ try {
   }
   let id;
   if (edge) {
-    let portFile;
-    for (let i=0; i<200; i++) {
-      portFile = await readFile(join(profile,'DevToolsActivePort'),'utf8').catch(() => '');
-      if (portFile.includes('/devtools/browser/')) break;
-      await delay(100);
+    let endpoint;
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      if (attempt > 1) {
+        // A fresh start for a browser that never came up.
+        signalBrowser('SIGKILL');
+        await exited;
+        await rm(join(profile, 'DevToolsActivePort'), { force: true });
+        launch();
+      }
+      endpoint = await waitForEndpoint(45000).catch(error => {
+        if (attempt === 2) throw error;
+        console.log(`${error.message} after ${Date.now() - launchedAt} ms; launching again\n${startupDiagnostics()}\n${diagnostics}`);
+        diagnostics = '';
+        return null;
+      });
+      if (endpoint) break;
     }
-    const [port, path] = portFile.trim().split('\n');
-    assert.ok(path, 'Edge did not expose a debugging endpoint');
-    ws = new WebSocket(`ws://127.0.0.1:${port}${path}`);
-    await new Promise((resolve,reject) => {ws.onopen=resolve; ws.onerror=reject;});
+    ws = new WebSocket(`ws://127.0.0.1:${endpoint.port}${endpoint.path}`);
+    await new Promise((resolve,reject) => {
+      const timer = setTimeout(() => reject(Error('Edge debugging WebSocket did not open in time')), 10000);
+      ws.onopen = () => { clearTimeout(timer); resolve(); };
+      ws.onerror = () => { clearTimeout(timer); reject(Error('Edge debugging WebSocket failed to open')); };
+    });
     ws.onmessage = ({data}) => { const reply=JSON.parse(data); replies.get(reply.id)?.(reply); };
     id = manifest.allowed_origins[0].split('/')[2];
   } else {
@@ -183,7 +244,7 @@ try {
     return result.value;
   };
   let status;
-  for (let attempt = 0; attempt < 50; attempt++) {
+  for (let attempt = 0; attempt < 150; attempt++) {
     status = await call('list');
     if (!status.isError) break;
     await delay(200);
@@ -209,23 +270,59 @@ try {
   assert.equal(await popup('chrome.runtime.getManifest().name'), 'Ago browser');
   assert.deepEqual(groups.sort(), [name, '模型 B', 'Ago Lite'].sort());
   const windowId = JSON.parse(created[0].content[0].text).windowId;
-  const handoffUrl = url + '?handoff';
-  await cdp('Target.createTarget', {url:handoffUrl});
-  let tab;
-  const deadline = Date.now() + 20000;
-  do {
-    tab = await popup(`chrome.tabs.query({windowId:${windowId}}).then(tabs => tabs.find(tab => tab.url === ${JSON.stringify(handoffUrl)} || tab.pendingUrl === ${JSON.stringify(handoffUrl)}))`);
-    if (tab?.status === 'complete' && tab.url === handoffUrl) break;
-    await delay(100);
-  } while (Date.now() < deadline);
-  assert.ok(tab?.status === 'complete' && tab.url === handoffUrl, `Fixture did not load (served ${served} requests): ${JSON.stringify(tab)}\n${diagnostics}`);
-  const handoff = tab;
-  if (tab.groupId !== -1) await popup(`chrome.tabs.ungroup(${handoff.id})`);
+  // Open a fixture page and wait until it has loaded, wherever it landed.
+  const openFixture = async (path) => {
+    const target = url + path;
+    await cdp('Target.createTarget', {url:target});
+    let tab;
+    const deadline = Date.now() + 20000;
+    do {
+      tab = await popup(`chrome.tabs.query({}).then(tabs => tabs.find(tab => tab.url === ${JSON.stringify(target)} || tab.pendingUrl === ${JSON.stringify(target)}))`);
+      if (tab?.status === 'complete' && tab.url === target) break;
+      await delay(100);
+    } while (Date.now() < deadline);
+    assert.ok(tab?.status === 'complete' && tab.url === target, `Fixture did not load (served ${served} requests): ${JSON.stringify(tab)}\n${diagnostics}`);
+    if (tab.groupId !== -1) await popup(`chrome.tabs.ungroup(${tab.id})`);
+    return tab;
+  };
   const command = (cmd, args) => popup(`chrome.runtime.sendMessage(${JSON.stringify({command: cmd, ...args})})`);
+  const handoff = await openFixture('?handoff');
   const shared = await command('popupShareCurrent', {tabId: handoff.id, name});
   assert.equal(shared.ok, true, JSON.stringify(shared));
   const taken = await call('take', {tabId: handoff.id, name});
   assert.equal(taken.isError, false, JSON.stringify(taken));
+
+  // The popup hands a tab straight to a managed group, with no sharing step.
+  const groupOf = result => JSON.parse(result.content[0].text).groupId;
+  const joined = await openFixture('?join');
+  const picked = await command('popupJoinCurrent', {tabId: joined.id, name: '模型 B'});
+  assert.equal(picked.ok, true, JSON.stringify(picked));
+  assert.equal(picked.result.created, false);
+  assert.equal(await popup(`chrome.tabs.get(${joined.id}).then(tab => tab.groupId)`), groupOf(created[1]));
+  assert.equal((await command('popupJoinCurrent', {tabId: joined.id, name: '模型 B'})).ok, true);
+  assert.match(JSON.stringify(await command('popupJoinCurrent', {tabId: joined.id})), /choose one/);
+  // A group in another window takes the tab along.
+  const elsewhere = url + '?elsewhere';
+  await popup(`chrome.windows.create({url:${JSON.stringify(elsewhere)}})`);
+  let far;
+  const until = Date.now() + 20000;
+  do {
+    far = await popup(`chrome.tabs.query({}).then(tabs => tabs.find(tab => tab.url === ${JSON.stringify(elsewhere)} || tab.pendingUrl === ${JSON.stringify(elsewhere)}))`);
+    if (far?.status === 'complete' && far.url === elsewhere) break;
+    await delay(100);
+  } while (Date.now() < until);
+  assert.ok(far?.status === 'complete' && far.url === elsewhere, `Fixture did not load in the new window: ${JSON.stringify(far)}\n${diagnostics}`);
+  assert.notEqual(far.windowId, windowId);
+  const groupWindow = await popup(`chrome.tabGroups.get(${groupOf(taken)}).then(group => group.windowId)`);
+  const crossed = await command('popupJoinCurrent', {tabId: far.id, name});
+  assert.equal(crossed.ok, true, JSON.stringify(crossed));
+  assert.deepEqual(await popup(`chrome.tabs.get(${far.id}).then(tab => [tab.windowId, tab.groupId])`), [groupWindow, groupOf(taken)]);
+  // Pages outside the ordinary web are refused.
+  const internal = await popup("chrome.tabs.create({url:'chrome://version'}).then(tab => tab.id)");
+  const refused = await command('popupJoinCurrent', {tabId: internal});
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /ordinary http/);
+  await popup(`chrome.tabs.remove(${internal})`);
   for (const [index, args] of [{}, { name: '模型 B' }].entries()) {
     const tabId = JSON.parse(created[index].content[0].text).tabs[0].tabId;
     assert.equal((await call('click', {name, tabId, selector:'#run'})).isError, true);
@@ -257,16 +354,89 @@ try {
   assert.equal((await call('release', {name: '模型 B'})).isError, false);
   assert.equal((await call('reuse', {name: '模型 B'})).isError, true);
   assert.ok(await popup("chrome.tabGroups.query({title:'模型 B'}).then(groups=>groups.length===1)"));
+
+  // First use: with nothing managed, one click creates the default group around the tab.
+  for (const managed of ['ago lite', name]) assert.equal((await call('release', {name: managed})).isError, false);
+  const first = await openFixture('?first');
+  const fresh = await command('popupJoinCurrent', {tabId: first.id});
+  assert.equal(fresh.ok, true, JSON.stringify(fresh));
+  assert.equal(fresh.result.name, 'ago lite');
+  assert.equal(fresh.result.created, true);
+  assert.deepEqual(
+    await popup(`Promise.all([chrome.tabGroups.get(${fresh.result.groupId}), chrome.tabs.get(${first.id})]).then(([group, tab]) => [group.title, tab.groupId, group.windowId === tab.windowId])`),
+    ['Ago Lite', fresh.result.groupId, true]
+  );
+
+  // The popup page itself: what it offers for the active tab, and what one click does.
+  const popupWindow = await popup('chrome.tabs.getCurrent().then(tab => tab.windowId)');
+  const dom = () => popup(`({
+    target: document.getElementById('target').innerText,
+    button: document.getElementById('join').textContent,
+    disabled: document.getElementById('join').disabled,
+    status: document.getElementById('status').textContent,
+    options: [...(document.getElementById('targetSelect')?.options || [])].map(option => option.value),
+    selected: document.getElementById('targetSelect')?.value
+  })`);
+  // Make a page the active tab next to the popup page, then let the popup read the browser again.
+  const render = async (page) => {
+    const target = page.startsWith('chrome://') ? page : url + page;
+    const tabId = await popup(`chrome.tabs.create({windowId:${popupWindow}, url:${JSON.stringify(target)}, active:true}).then(tab => tab.id)`);
+    for (let n = 0; n < 200; n++) {
+      if (await popup(`chrome.tabs.get(${tabId}).then(tab => tab.status)`) === 'complete') break;
+      await delay(100);
+    }
+    await cdp('Page.reload', {}, sessionId);
+    for (let n = 0; n < 100; n++) {
+      await delay(100);
+      const ready = await popup(`document.readyState === 'complete' && document.getElementById('target').innerText !== '正在读取…'`).catch(() => false);
+      if (ready) break;
+    }
+  };
+  const wait = async (status, done) => {
+    let view;
+    for (let n = 0; n < 100; n++) {
+      await delay(100);
+      view = await dom();
+      if (view.status === status && done(view)) return view;
+    }
+    assert.equal(view.status, status, JSON.stringify(view));
+    return view;
+  };
+  const click = (status, done) => popup(`document.getElementById('join').click()`).then(() => wait(status, done));
+  await render('/popup-a');
+  let view = await dom();
+  assert.equal(view.target, 'Ago Lite · 1 页', JSON.stringify(view));
+  assert.equal(view.button, '加入「Ago Lite」', JSON.stringify(view));
+  view = await click('已加入「Ago Lite」。', (v) => v.button === '已在这个标签组里' && v.disabled);
+  for (const extra of ['模型 C', '模型 D']) assert.equal((await call('create', {name: extra, url, active:false})).isError, false);
+  await render('/popup-b');
+  view = await dom();
+  assert.deepEqual(view.options.sort(), ['ago lite', '模型 C', '模型 D'].sort());
+  assert.equal(view.selected, 'ago lite');
+  assert.equal(view.button, '加入所选标签组', JSON.stringify(view));
+  await popup(`const select = document.getElementById('targetSelect'); select.value = '模型 D'; select.dispatchEvent(new Event('change')); document.getElementById('join').click()`);
+  view = await wait('已加入「模型 D」。', (v) => v.target.includes('模型 D · 2 页'));
+  assert.equal(view.selected, '模型 D');
+  await render('chrome://version');
+  view = await dom();
+  assert.equal(view.button, '此页面无法加入', JSON.stringify(view));
+  assert.equal(view.disabled, true);
+
   await cdp('Target.closeTarget', { targetId });
   console.log('Chromium-family browser + native host + MCP smoke passed');
+  console.log(`Smoke finished ${Date.now() - launchedAt} ms after launch`);
 } catch (error) {
   console.error(diagnostics);
   throw error;
 } finally {
   for (const client of rustClients) client.close();
   ws?.close();
-  chrome.kill();
+  signalBrowser('SIGTERM');
   fixture.close();
+  let killTimer;
+  await Promise.race([exited, new Promise((resolve) => { killTimer = setTimeout(resolve, 5000); })]);
+  clearTimeout(killTimer);
+  signalBrowser('SIGKILL'); // in case the browser or a helper ignored the first signal
   await exited;
   await rm(profile, { recursive: true, force: true, maxRetries: 3 });
   const suffix = createHash('sha256').update(join(profile, mac ? 'Library/Application Support/Ago browser' : '.local/state/Ago browser')).digest('hex').slice(0, 16);
