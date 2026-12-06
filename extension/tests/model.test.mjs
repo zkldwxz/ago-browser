@@ -4,6 +4,8 @@ import {
   normalizeName,
   DEFAULT_NAME,
   groupTitle,
+  resolveJoinTarget,
+  preferredJoinGroup,
   validatePageUrl,
   clampMaxChars,
   requireSelector,
@@ -33,6 +35,28 @@ test('normalizeName rejects non-strings and overlong names', () => {
 test('groupTitle displays Ago Lite or the chosen name', () => {
   assert.equal(groupTitle('ago lite'), 'Ago Lite');
   assert.equal(groupTitle('调研'), '调研');
+});
+
+test('resolveJoinTarget takes the only group, else the default, else asks for a choice', () => {
+  const only = { name: 'research', groupId: 1 };
+  assert.deepEqual(resolveJoinTarget([]), { mode: 'create', name: DEFAULT_NAME, group: null });
+  assert.deepEqual(resolveJoinTarget([only]), { mode: 'join', name: 'research', group: only });
+  const several = [only, { name: 'ago lite', groupId: 2 }];
+  assert.deepEqual(resolveJoinTarget(several), { mode: 'choose', name: null, group: null });
+});
+
+test('preferredJoinGroup preselects the current group, then the default, then this window', () => {
+  const groups = [
+    { name: 'first', groupId: 11, windowId: 1 },
+    { name: 'second', groupId: 12, windowId: 2 },
+    { name: 'ago lite', groupId: 13, windowId: 1 }
+  ];
+  assert.equal(preferredJoinGroup(groups, { tabGroupId: 12 }).name, 'second');
+  assert.equal(preferredJoinGroup(groups, { tabWindowId: 2 }).name, 'ago lite');
+  const noDefault = groups.filter((g) => g.name !== 'ago lite');
+  assert.equal(preferredJoinGroup(noDefault, {}).name, 'first');
+  assert.equal(preferredJoinGroup(noDefault, { tabWindowId: 2 }).name, 'second');
+  assert.equal(preferredJoinGroup([], {}), null);
 });
 
 test('validatePageUrl only accepts http(s) without credentials', () => {

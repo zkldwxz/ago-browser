@@ -214,6 +214,96 @@ test('take refuses non-http(s) pages and popup windows', async () => {
   await assert.rejects(() => ops.popupShareCurrent({ tabId: popTab.id, name: 'research' }), /popup/);
 });
 
+// --- popup join ---------------------------------------------------------------
+
+test('popupJoinCurrent creates the default group around the tab when nothing is managed', async () => {
+  const win = helpers.addWindow({ type: 'normal', focused: true });
+  const tab = helpers.addTab(win, { url: 'https://join.test/', active: true });
+  const result = await ops.popupJoinCurrent({ tabId: tab.id, name: '' });
+  assert.equal(result.name, 'ago lite');
+  assert.equal(result.created, true);
+  assert.equal(result.joinedTabId, tab.id);
+  assert.deepEqual(result.tabs.map((t) => t.tabId), [tab.id]);
+  const fresh = await chromeApi.tabs.get(tab.id);
+  assert.equal(fresh.groupId, result.groupId);
+  assert.equal(fresh.windowId, win.id);
+  const group = await chromeApi.tabGroups.get(result.groupId);
+  assert.equal(group.title, groupTitle('ago lite'));
+  assert.equal(group.windowId, win.id);
+  assert.equal((await ops.list()).groups[0].name, 'ago lite');
+});
+
+test('popupJoinCurrent joins the only managed group without a name', async () => {
+  const created = await setupManagedGroup('research', 'https://a.test/');
+  const win = helpers.world.windows[0];
+  const tab = helpers.addTab(win, { url: 'https://join.test/' });
+  const result = await ops.popupJoinCurrent({ tabId: tab.id });
+  assert.equal(result.name, 'research');
+  assert.equal(result.created, false);
+  assert.equal(result.groupId, created.groupId);
+  assert.equal((await chromeApi.tabs.get(tab.id)).groupId, created.groupId);
+  assert.equal((await ops.list()).groups.length, 1);
+});
+
+test('popupJoinCurrent lets the person pick among several managed groups', async () => {
+  const first = await setupManagedGroup('first', 'https://a.test/');
+  const second = await ops.create({ name: 'second', url: 'https://b.test/' });
+  const win = helpers.world.windows[0];
+  const tab = helpers.addTab(win, { url: 'https://join.test/' });
+  await assert.rejects(() => ops.popupJoinCurrent({ tabId: tab.id }), /choose one/);
+  const picked = await ops.popupJoinCurrent({ tabId: tab.id, name: 'Second' });
+  assert.equal(picked.name, 'second');
+  assert.equal((await chromeApi.tabs.get(tab.id)).groupId, second.groupId);
+  // moving on to the other managed group is an explicit choice too
+  const moved = await ops.popupJoinCurrent({ tabId: tab.id, name: 'first' });
+  assert.equal(moved.groupId, first.groupId);
+  assert.equal(moved.created, false);
+  await assert.rejects(() => ops.popupJoinCurrent({ tabId: tab.id, name: 'ghost' }), /not_found/);
+});
+
+test('popupJoinCurrent succeeds when the tab is already in the chosen group', async () => {
+  const created = await setupManagedGroup('research', 'https://a.test/');
+  const result = await ops.popupJoinCurrent({ tabId: created.tabs[0].tabId });
+  assert.equal(result.created, false);
+  assert.equal(result.joinedTabId, created.tabs[0].tabId);
+  assert.equal(result.groupId, created.groupId);
+});
+
+test('popupJoinCurrent opens up a collapsed target group', async () => {
+  const created = await setupManagedGroup('research', 'https://a.test/');
+  await chromeApi.tabGroups.update(created.groupId, { collapsed: true });
+  const win = helpers.world.windows[0];
+  const tab = helpers.addTab(win, { url: 'https://join.test/' });
+  const result = await ops.popupJoinCurrent({ tabId: tab.id });
+  assert.equal((await chromeApi.tabGroups.get(result.groupId)).collapsed, false);
+});
+
+test('popupJoinCurrent follows a group that lives in another window', async () => {
+  const win1 = helpers.addWindow({ type: 'normal', focused: true });
+  const created = await ops.create({ name: 'research', url: 'https://a.test/' });
+  const win2 = helpers.addWindow({ type: 'normal' });
+  const tab = helpers.addTab(win2, { url: 'https://join.test/' });
+  const result = await ops.popupJoinCurrent({ tabId: tab.id });
+  assert.equal(result.groupId, created.groupId);
+  assert.equal(result.windowId, win1.id);
+  const fresh = await chromeApi.tabs.get(tab.id);
+  assert.equal(fresh.windowId, win1.id);
+  assert.equal(fresh.groupId, created.groupId);
+});
+
+test('popupJoinCurrent refuses pages it cannot hand over', async () => {
+  await setupManagedGroup('research', 'https://a.test/');
+  const win = helpers.world.windows[0];
+  const chromeTab = helpers.addTab(win, { url: 'chrome://extensions' });
+  await assert.rejects(() => ops.popupJoinCurrent({ tabId: chromeTab.id }), /ordinary http/);
+  const popWin = helpers.addWindow({ type: 'popup' });
+  const popTab = helpers.addTab(popWin, { url: 'https://x.test/' });
+  await assert.rejects(() => ops.popupJoinCurrent({ tabId: popTab.id }), /popup/);
+  await assert.rejects(() => ops.popupJoinCurrent({ tabId: 999999 }), /no longer exists/);
+  await assert.rejects(() => ops.popupJoinCurrent({}), /non-negative integer/);
+  assert.equal((await ops.list()).groups.length, 1);
+});
+
 // --- read / click / fill / inspect -------------------------------------------
 
 async function setupManagedPage() {
