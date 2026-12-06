@@ -228,6 +228,7 @@ try {
     let started = false;
     for (const budget of [60000, 120000]) {
       if (started) {
+        console.log('Launching the browser again');
         signalBrowser('SIGKILL');
         await exited;
         await rm(join(profile, 'DevToolsActivePort'), { force: true });
@@ -235,7 +236,7 @@ try {
       }
       started = true;
       ws = await waitForEndpoint(budget).catch(error => {
-        console.log(`${error.message} after ${Date.now() - launchedAt} ms; launching again\n${startupDiagnostics()}\n${diagnostics}`);
+        console.log(`${error.message} after ${Date.now() - launchedAt} ms\n${startupDiagnostics()}\n${diagnostics}`);
         diagnostics = '';
         return null;
       });
