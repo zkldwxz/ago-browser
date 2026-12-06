@@ -81,22 +81,40 @@ function signalBrowser(signal) {
   if (!chrome || chrome.exitCode !== null || chrome.signalCode !== null) return;
   try { process.kill(-chrome.pid, signal); } catch { chrome.kill(signal); }
 }
-// Edge writes DevToolsActivePort once its debugging server listens.
-async function waitForEndpoint(limitMs) {
-  const started = Date.now();
-  let portFile;
-  do {
-    portFile = await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '');
-    if (portFile.includes('/devtools/browser/')) break;
-    if (chrome.exitCode !== null || chrome.signalCode !== null) {
-      throw new Error(`Browser exited with ${chrome.exitCode ?? chrome.signalCode} before exposing a debugging endpoint`);
+// Edge writes DevToolsActivePort once its debugging server listens. On a busy
+// runner that takes 30 seconds and more, and the handshake after it can stall
+// too, so both count as "up" and are retried until the budget runs out.
+async function waitForEndpoint(budgetMs) {
+  const deadline = Date.now() + budgetMs;
+  let announced = false;
+  while (Date.now() < deadline) {
+    const portFile = await readFile(join(profile, 'DevToolsActivePort'), 'utf8').catch(() => '');
+    if (!portFile.includes('/devtools/browser/')) {
+      if (chrome.exitCode !== null || chrome.signalCode !== null) {
+        throw new Error(`Browser exited with ${chrome.exitCode ?? chrome.signalCode} before exposing a debugging endpoint`);
+      }
+    } else {
+      if (!announced) {
+        announced = true;
+        console.log(`Debugging endpoint listening ${Date.now() - launchedAt} ms after launch`);
+      }
+      const [port, path] = portFile.trim().split('\n');
+      if (path) {
+        const socket = await new Promise((resolve) => {
+          const attempt = new WebSocket(`ws://127.0.0.1:${port}${path}`);
+          const timer = setTimeout(() => { attempt.close(); resolve(null); }, 15000);
+          attempt.onopen = () => { clearTimeout(timer); resolve(attempt); };
+          attempt.onerror = () => { clearTimeout(timer); resolve(null); };
+        });
+        if (socket) {
+          console.log(`Debugging connection open ${Date.now() - launchedAt} ms after launch`);
+          return socket;
+        }
+      }
     }
-    await delay(100);
-  } while (Date.now() - started < limitMs);
-  const [port, path] = portFile.trim().split('\n');
-  if (!path) throw new Error(`Browser did not expose a debugging endpoint within ${limitMs} ms`);
-  console.log(`Debugging endpoint ready ${Date.now() - launchedAt} ms after launch`);
-  return { port, path };
+    await delay(200);
+  }
+  throw new Error(`Browser debugging endpoint did not come up within ${budgetMs} ms`);
 }
 // What a browser that never came up looks like: its processes, and how far the
 // profile got.
@@ -120,7 +138,7 @@ let ws;
 function cdp(method, params, sessionId) {
   const id = ++seq;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(Error(`Browser timed out on ${method} (exit ${chrome.exitCode}): ${diagnostics}`)), 20000);
+    const timer = setTimeout(() => reject(Error(`Browser timed out on ${method} (exit ${chrome.exitCode}): ${diagnostics}`)), 45000);
     replies.set(id, reply => {
       clearTimeout(timer);
       replies.delete(id);
@@ -206,29 +224,24 @@ try {
   }
   let id;
   if (edge) {
-    let endpoint;
-    for (let attempt = 1; attempt <= 2; attempt++) {
-      if (attempt > 1) {
-        // A fresh start for a browser that never came up.
+    // A start that never finishes within its budget gets one fresh retry.
+    let started = false;
+    for (const budget of [60000, 120000]) {
+      if (started) {
         signalBrowser('SIGKILL');
         await exited;
         await rm(join(profile, 'DevToolsActivePort'), { force: true });
         launch();
       }
-      endpoint = await waitForEndpoint(45000).catch(error => {
-        if (attempt === 2) throw error;
+      started = true;
+      ws = await waitForEndpoint(budget).catch(error => {
         console.log(`${error.message} after ${Date.now() - launchedAt} ms; launching again\n${startupDiagnostics()}\n${diagnostics}`);
         diagnostics = '';
         return null;
       });
-      if (endpoint) break;
+      if (ws) break;
     }
-    ws = new WebSocket(`ws://127.0.0.1:${endpoint.port}${endpoint.path}`);
-    await new Promise((resolve,reject) => {
-      const timer = setTimeout(() => reject(Error('Edge debugging WebSocket did not open in time')), 10000);
-      ws.onopen = () => { clearTimeout(timer); resolve(); };
-      ws.onerror = () => { clearTimeout(timer); reject(Error('Edge debugging WebSocket failed to open')); };
-    });
+    assert.ok(ws, 'Edge did not come up in two starts');
     ws.onmessage = ({data}) => { const reply=JSON.parse(data); replies.get(reply.id)?.(reply); };
     id = manifest.allowed_origins[0].split('/')[2];
   } else {
