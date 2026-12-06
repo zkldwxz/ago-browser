@@ -10,6 +10,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      - name: Read the browser installs into the page cache
+        # A browser's first launch on a fresh runner waits 10 to 30 seconds on
+        # cold disk reads. Doing the reads now, alongside the other steps, takes
+        # that wait off the smoke tests below.
+        run: |
+          (find /opt/google/chrome /opt/microsoft/msedge -type f -exec cat {} +; touch /tmp/ago-browsers-read) > /dev/null 2>&1 < /dev/null &
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -28,6 +34,8 @@ jobs:
           components: rustfmt, clippy
       - run: cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked && cargo build --locked
+      - name: Wait for the browser installs to be read
+        run: timeout 180 sh -c 'while [ ! -f /tmp/ago-browsers-read ]; do sleep 1; done' || true
       - run: node smoke.mjs
       - name: Rust MCP handshake, tool catalog and two clients against Chrome
         run: node smoke.mjs
