@@ -9,10 +9,12 @@ header { padding:16px 18px; border-bottom:1px solid var(--line); }
 h1 { font-size:18px; margin:0; letter-spacing:-.03em; }
 main { padding:0 18px 14px; }
 section { padding:16px 0 0; }
-h2,label { font-size:13px; font-weight:650; margin:0; }
+h2 { font-size:13px; font-weight:650; margin:0; }
 #currentTabInfo { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; color:var(--dim); margin:2px 0 14px; }
-input,button { font:inherit; border-radius:7px; }
-input { width:100%; margin:5px 0 8px; padding:8px 10px; border:1px solid var(--line); background:var(--surface); color:var(--ink); }
+select,button { font:inherit; border-radius:7px; }
+#target { margin:5px 0 8px; }
+#target .name,#target select { display:block; width:100%; padding:8px 10px; border:1px solid var(--line); background:var(--surface); color:var(--ink); overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+#target select { cursor:pointer; }
 button { cursor:pointer; color:var(--accent); border:0; background:transparent; padding:6px 8px; }
 button:hover { text-decoration:underline; }
 button:active { transform:translateY(1px); }
@@ -21,6 +23,7 @@ button:disabled { opacity:.55; cursor:default; }
 .primary { width:100%; background:var(--accent); color:var(--on-accent); font-weight:650; padding:10px; }
 small,#count,li { color:var(--dim); font-size:12px; }
 small { display:block; margin-top:7px; }
+[hidden] { display:none; }
 .row { justify-content:space-between; }
 ul { list-style:none; padding:0; margin:6px 0 0; max-height:180px; overflow-y:auto; }
 li { border-top:1px solid var(--line); padding:6px 0; min-height:36px; }

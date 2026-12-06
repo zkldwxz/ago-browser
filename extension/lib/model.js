@@ -57,6 +57,27 @@ export function groupTitle(name) {
   return nameKey(name) === DEFAULT_NAME ? 'Ago Lite' : name;
 }
 
+// Where the popup hands the current tab to: the only managed group, or the
+// default group when nothing is managed yet (it gets created around the tab).
+// With several managed groups the person picks one, so nothing is chosen here.
+export function resolveJoinTarget(groups) {
+  if (groups.length === 1) return { mode: 'join', name: groups[0].name, group: groups[0] };
+  if (groups.length > 1) return { mode: 'choose', name: null, group: null };
+  return { mode: 'create', name: DEFAULT_NAME, group: null };
+}
+
+// The option the popup preselects: the group the tab is already in, then the
+// default group, then a group in the tab's own window.
+export function preferredJoinGroup(groups, { tabGroupId = -1, tabWindowId = null } = {}) {
+  return (
+    groups.find((g) => g.groupId === tabGroupId) ||
+    groups.find((g) => nameKey(g.name) === DEFAULT_NAME) ||
+    groups.find((g) => g.windowId === tabWindowId) ||
+    groups[0] ||
+    null
+  );
+}
+
 // Deterministic color per name so groups are visually distinguishable.
 const GROUP_COLORS = ['blue', 'cyan', 'green', 'yellow', 'orange', 'red', 'pink', 'purple', 'grey'];
 export function colorForName(name) {

@@ -10,6 +10,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
+      - name: Read the browser installs into the page cache
+        # A browser's first launch on a fresh runner waits 10 to 30 seconds on
+        # cold disk reads, Edge longest. The reads start now and overlap the
+        # other steps; the Edge step below waits for them to finish.
+        run: |
+          (find /opt/google/chrome /opt/microsoft/msedge -type f -exec cat {} +; touch /tmp/ago-browsers-read) > /dev/null 2>&1 < /dev/null &
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -33,6 +39,8 @@ jobs:
         run: node smoke.mjs
         env:
           AGO_MCP_BINARY: ${{ github.workspace }}/target/debug/ago-browser-mcp
+      - name: Wait for the browser installs to be read
+        run: timeout 180 sh -c 'while [ ! -f /tmp/ago-browsers-read ]; do sleep 1; done' || true
       - name: Edge extension and Rust MCP
         run: |
           sudo chown root:root /opt/microsoft/msedge/msedge-sandbox

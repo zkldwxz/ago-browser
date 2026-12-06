@@ -10,6 +10,7 @@ import {
   groupTitle,
   colorForName,
   normalizeName,
+  resolveJoinTarget,
   validatePageUrl,
   isOrdinaryUrl,
   clampMaxChars,
@@ -179,6 +180,17 @@ async function findManagedNameByGroupId(state, groupId) {
   return null;
 }
 
+// Check every stored mapping against the browser and keep the groups that are
+// still ours. Also drops mappings whose group was closed or renamed away.
+async function listManaged(chromeApi, state) {
+  const managed = [];
+  for (const key of Object.keys(state.groups)) {
+    const found = await validateManagedGroup(chromeApi, state, key);
+    if (found) managed.push(found);
+  }
+  return managed;
+}
+
 // ---------------------------------------------------------------------------
 // Handoff (user consent, recorded from popup gestures)
 
@@ -323,10 +335,7 @@ export function createOperations(chromeApi, { now = () => Date.now() } = {}) {
         const key = nameKey(name);
         const handoff = getValidHandoff(state, now());
         if (!handoff) {
-          throw new NbError(
-            'no_handoff',
-            'no shared tab: open the popup on a tab and press "Share current tab" first'
-          );
+          throw new NbError('no_handoff', `no shared tab is waiting for "${name}"`);
         }
         const candidate = optionalTabId(input.tabId);
         if (candidate !== null && candidate !== handoff.tabId) {
@@ -413,11 +422,9 @@ export function createOperations(chromeApi, { now = () => Date.now() } = {}) {
     async list() {
       return mutate(async (state) => {
         const groups = [];
-        for (const key of Object.keys(state.groups)) {
-          const found = await validateManagedGroup(chromeApi, state, key);
-          if (!found) continue;
-          const tabs = await tabsInGroup(chromeApi, found.entry.groupId);
-          groups.push(summarizeGroup(found.entry, found.group, tabs));
+        for (const { entry, group } of await listManaged(chromeApi, state)) {
+          const tabs = await tabsInGroup(chromeApi, entry.groupId);
+          groups.push(summarizeGroup(entry, group, tabs));
         }
         return { groups };
       });
@@ -568,6 +575,72 @@ export function createOperations(chromeApi, { now = () => Date.now() } = {}) {
         tabId: tab.id,
         expiresInSeconds: Math.round(HANDOFF_TTL_MS / 1000)
       };
+    });
+  };
+
+  // The tab the person is looking at goes straight into a managed group.
+  // Without a name it joins the only managed group, or the default group once
+  // that has been created around the tab. A name picks one of several groups.
+  ops.popupJoinCurrent = async function popupJoinCurrent(input) {
+    return mutate(async (state) => {
+      const tabId = requireTabId(input.tabId);
+      const tab = await getTabSafe(chromeApi, tabId);
+      if (!tab) throw new NbError('not_found', 'tab no longer exists');
+      await assertNormalWindow(chromeApi, tab.windowId);
+      if (!isOrdinaryUrl(tab.url || '')) {
+        throw new NbError('invalid_scope', 'only ordinary http(s) pages can be joined');
+      }
+      const managed = await listManaged(chromeApi, state);
+      let name;
+      let target = null;
+      if (typeof input.name === 'string' && input.name.trim() !== '') {
+        name = normalizeName(input.name);
+        target = managed.find(({ entry }) => nameKey(entry.name) === nameKey(name)) || null;
+        if (!target) throw new NbError('not_found', `no managed group named "${name}"`);
+      } else {
+        const resolved = resolveJoinTarget(managed.map(({ entry }) => entry));
+        if (resolved.mode === 'choose') {
+          throw new NbError('bad_request', 'several groups are managed; choose one with name');
+        }
+        name = resolved.name;
+        target = resolved.mode === 'join' ? managed[0] : null;
+      }
+      const key = nameKey(name);
+      if (target && tab.groupId === target.entry.groupId) {
+        const tabs = await tabsInGroup(chromeApi, target.entry.groupId);
+        return { ...summarizeGroup(target.entry, target.group, tabs), joinedTabId: tab.id, created: false };
+      }
+
+      let group;
+      if (target) {
+        // Chrome moves the tab when the group lives in another window.
+        await chromeApi.tabs.group({ tabIds: [tab.id], groupId: target.entry.groupId });
+        if (target.group.collapsed) await chromeApi.tabGroups.update(target.entry.groupId, { collapsed: false });
+        group = (await getGroupSafe(chromeApi, target.entry.groupId)) || target.group;
+      } else {
+        // Name the tab's window: left to itself Chrome groups into its "current" one.
+        const groupId = await chromeApi.tabs.group({
+          tabIds: [tab.id],
+          createProperties: { windowId: tab.windowId }
+        });
+        await chromeApi.tabGroups.update(groupId, {
+          title: groupTitle(name),
+          color: colorForName(name),
+          collapsed: false
+        });
+        state.groups[key] = { name, groupId, windowId: tab.windowId, createdAt: now(), titleMigrated: true };
+        await saveState(chromeApi, state);
+        group = (await getGroupSafe(chromeApi, groupId)) || {
+          id: groupId,
+          windowId: tab.windowId,
+          title: groupTitle(name),
+          color: colorForName(name),
+          collapsed: false
+        };
+      }
+      const entry = state.groups[key];
+      const tabs = await tabsInGroup(chromeApi, entry.groupId);
+      return { ...summarizeGroup(entry, group, tabs), joinedTabId: tab.id, created: !target };
     });
   };
 
