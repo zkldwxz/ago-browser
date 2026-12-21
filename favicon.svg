@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="ago-bg" x1="14" y1="8" x2="114" y2="122" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#304a42"/>
+      <stop offset=".52" stop-color="#182722"/>
+      <stop offset="1" stop-color="#0b1210"/>
+    </linearGradient>
+    <radialGradient id="ago-glow" cx=".18" cy=".06" r=".95">
+      <stop offset="0" stop-color="#c4e9da" stop-opacity=".46"/>
+      <stop offset=".48" stop-color="#9fc7b8" stop-opacity=".11"/>
+      <stop offset="1" stop-color="#9fc7b8" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="ago-glyph" x1="38" y1="26" x2="86" y2="103" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#fafaf5"/>
+      <stop offset=".52" stop-color="#d9eee4"/>
+      <stop offset="1" stop-color="#8fc3b1"/>
+    </linearGradient>
+    <radialGradient id="ago-dot" cx=".34" cy=".26" r=".82">
+      <stop offset="0" stop-color="#b1ceff"/>
+      <stop offset=".46" stop-color="#5a8df5"/>
+      <stop offset="1" stop-color="#1d4bc8"/>
+    </radialGradient>
+    <filter id="ago-soft" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="2.8"/>
+    </filter>
+  </defs>
+  <rect x="3" y="3" width="122" height="122" rx="30" fill="url(#ago-bg)"/>
+  <rect x="3" y="3" width="122" height="122" rx="30" fill="url(#ago-glow)"/>
+  <rect x="4" y="4" width="120" height="120" rx="29" fill="none" stroke="#f4f8f2" stroke-opacity=".16" stroke-width="2"/>
+  <g fill="none" stroke="url(#ago-glyph)" stroke-width="15" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M33 95 55 39.5c2.2-5.7 7.8-5.7 10 0L87 95"/>
+    <path d="M44 74h33"/>
+  </g>
+  <circle cx="95" cy="94" r="19" fill="#5b8dff" opacity=".2" filter="url(#ago-soft)"/>
+  <circle cx="95" cy="94" r="17" fill="none" stroke="#9ab9ff" stroke-opacity=".5" stroke-width="3"/>
+  <circle cx="95" cy="94" r="9.5" fill="url(#ago-dot)"/>
+  <circle cx="92" cy="90.8" r="3" fill="#fff" opacity=".58"/>
+</svg>
